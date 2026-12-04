@@ -47,8 +47,11 @@ when nothing is left. There's nothing to start or stop. A hook never fails a
 session: on any error it logs and exits 0. `inkling status` and `inkling logs`
 are where to look.
 
-The skill teaches the session `watch`, `events` and `wait`, and how to read a
-pushed line.
+The skill teaches the session `watch`, `events` and `wait`, how to read a
+pushed line, and how to answer "what was that PR we worked on?" with
+`inkling recall`. Recall needs an inkling newer than 0.4.2. It keeps a local
+index of what inkling saw and what your sessions did and wrote, and fills as
+the `post-tool` hook runs.
 
 ## If you installed the hooks by hand first
 
