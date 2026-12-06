@@ -74,6 +74,7 @@ Match length to the change. Tight.
 3. **Simpler shape** — the smaller model, the deeper module, the special case defined out of existence, the abstraction to wait on. Concrete.
 4. **Leaks & coupling** — assumptions crossing interfaces; hidden coupling that will bite later.
 5. **Verdict** — ship as-is / simplify first / this is actually fine — with the one consideration that decides it. Include "don't over-build this" when *your own* lens is the risk.
+6. **Rule candidates**: any finding that recurs and that a tool could catch, with the cheapest tool that catches it. In order: a built-in check of the repo's linter, turned on in config; a structural pattern rule, when syntax within one file decides it; a one-sentence written convention with its why, when it takes judgment. Leave this out when there are none.
 
 ## What not to do
 
