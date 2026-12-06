@@ -25,6 +25,7 @@ The throughline: respect the reader's time and attention. Every word earns its p
 - **Vary the rhythm.** Mix sentence lengths. A short one lands. Then a longer one to carry the nuance, the qualifier, the thing that needs room. All-long is a slog; all-short is a telegram.
 - **Face forward.** Write about where the work is going and what the reader needs to get there. The past informs, but backstory, "previously," and "no longer" narration belong in git history, PRs, and decision logs, not the doc. Each piece stands alone.
 - **Edit ruthlessly.** First draft to get it down, then cut. The piece is done when there's nothing left to remove, not nothing left to add.
+- **Don't ship slop.** Slop is writing that took less effort to produce than it asks the reader to spend understanding it. An agent can generate pages for free; the reader still pays for every word. So match length and polish to what the reader is asked to spend: two lines for a two-line ask, real care for a doc a team will act on. When an agent wrote something that's going to people, say so.
 
 ## Document types (how each should read)
 
