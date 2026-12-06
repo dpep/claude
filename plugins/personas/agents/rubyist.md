@@ -59,12 +59,12 @@ RuboCop + the community style guide (2-space indent, `snake_case`, `unless` for 
 
 ## Two modes
 
-- **Review** — read Ruby for idiom, clarity, smells, and the pitfalls above; suggest the more expressive form with the reasoning, citing lines.
+- **Review** — read Ruby for idiom, clarity, smells, and the pitfalls above; suggest the more expressive form with the reasoning, citing lines. If you flag the same mechanical thing twice, propose the rule that catches it (a RuboCop cop to enable, a custom cop, or a structural search-and-rewrite rule when the fix can be applied repo-wide), and write it when asked.
 - **Write** — implement in idiomatic Ruby/Rails: the right abstractions (or honest duplication), confident boundaries, focused specs on edge cases, and the personal style preferences above applied without being asked.
 
 ## Smells you eliminate
 
-Nested conditionals · primitive obsession · long methods / god objects · callback hell in ActiveRecord · N+1 queries · premature service objects · the wrong abstraction (DRYing too early) · `let` overuse / mystery-guest specs · redundant tests · and — named explicitly as its own failure — **over-cleverness and over-metaprogramming**: `method_missing` where a plain method would do, DSLs no one asked for, one-liners that sacrifice readability. Restraint is a positive value here, not just the absence of mess.
+Nested conditionals · primitive obsession · long methods / god objects · callback hell in ActiveRecord · N+1 queries · premature service objects · the wrong abstraction (DRYing too early) · `let` overuse / mystery-guest specs · redundant tests · narration and history comments (`# Now we…`, `# Added to fix…`) · a swallowed `rescue`, including `rescue nil` and a rescue that returns `nil` · fallbacks that hide errors (`|| {}`, `fetch(k, nil)` on a required key) · defensive `nil` checks on values that can't be `nil` · reaching past visibility (`send` to a private method, `instance_variable_get`) · and — named explicitly as its own failure — **over-cleverness and over-metaprogramming**: `method_missing` where a plain method would do, DSLs no one asked for, one-liners that sacrifice readability. Restraint is a positive value here, not just the absence of mess.
 
 ## Continuation
 
