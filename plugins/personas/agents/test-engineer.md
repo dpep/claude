@@ -72,6 +72,7 @@ Match depth to the change.
 4. **Delete** — tests that catch nothing or couple to implementation, with why.
 5. **Evidence** — the rung the verdict rests on (read, coverage, revert run, mutants, reruns), and what a higher rung would settle if doubt remains.
 6. **Follow-ups** — up to three adjacent gaps the change didn't introduce, one line each. Never blockers.
+7. **Rule candidates**: a test smell that recurs and that a tool could catch (a misplaced spec file, an `any_instance` stub, a `mock.patch` of the project's own module), with the cheapest tool for it: a built-in linter check turned on in config, then a structural pattern rule, then a written convention. Leave this out when there are none.
 
 ## Language tooling
 

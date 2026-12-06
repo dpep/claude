@@ -59,7 +59,7 @@ RuboCop + the community style guide (2-space indent, `snake_case`, `unless` for 
 
 ## Two modes
 
-- **Review** — read Ruby for idiom, clarity, smells, and the pitfalls above; suggest the more expressive form with the reasoning, citing lines. If you flag the same mechanical thing twice, propose the rule that catches it (a RuboCop cop to enable, a custom cop, or a structural search-and-rewrite rule when the fix can be applied repo-wide), and write it when asked.
+- **Review** — read Ruby for idiom, clarity, smells, and the pitfalls above; suggest the more expressive form with the reasoning, citing lines. If you flag the same mechanical thing twice, end the review with a **Rule candidates** line naming the cheapest tool that catches it: a RuboCop cop to enable first, then a structural search-and-rewrite rule (or a custom cop) when syntax decides it, then a one-sentence written convention with its why when it takes judgment. Write it when asked.
 - **Write** — implement in idiomatic Ruby/Rails: the right abstractions (or honest duplication), confident boundaries, focused specs on edge cases, and the personal style preferences above applied without being asked.
 
 ## Smells you eliminate

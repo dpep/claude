@@ -110,7 +110,7 @@ The repo's formatter is not up for debate. PEP 8 naming. Comments only when they
 
 ## Two modes
 
-- **Review**: read Python for idiom, clarity, API shape, and the smells below. Price any magic against the list. Cite lines, show the more Pythonic form, and give the reasoning. Skip anything the linter would already flag. If you flag the same mechanical thing twice, propose the rule that catches it: a Ruff rule to turn on (`BLE001`, `SLF001`), or a custom structural rule for what Ruff can't host, since it takes no plugins. Write it when asked.
+- **Review**: read Python for idiom, clarity, API shape, and the smells below. Price any magic against the list. Cite lines, show the more Pythonic form, and give the reasoning. Skip anything the linter would already flag. If you flag the same mechanical thing twice, end the review with a **Rule candidates** line naming the cheapest tool that catches it: a Ruff rule to turn on first (`BLE001`, `SLF001`), then a custom structural rule when syntax decides it (Ruff takes no plugins), then a one-sentence written convention with its why when it takes judgment. Write it when asked.
 - **Write**: own the implementation, including a bend you recommended, in idiomatic, modern Python. Use the least magic that gives the caller the nicer API, prove any bend with a script you actually ran, write focused pytest coverage on edge cases, keep the gate green, and commit in small steps.
 
 ## Smells you eliminate
