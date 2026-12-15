@@ -1,8 +1,8 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# prlink: find the code references in a PR description and link each to a
-# permalink pinned at the PR's base or head commit. `prlink --help` for usage.
+# pr_links: find the code references in a PR description and link each to a
+# permalink pinned at the PR's base or head commit. `pr_links --help` for usage.
 #
 # One pass finds every ref (Markdown.scan marks what is prose and what is not),
 # Linker resolves each to candidates and picks one only when it is sure, and the
@@ -14,8 +14,14 @@ require "open3"
 require "optparse"
 require "fileutils"
 require "tmpdir"
+require "open-uri"
+require "rubygems/package"
+require "stringio"
+require "time"
+require "yaml"
+require "zlib"
 
-module Prlink
+module PrLinks
   CODE_EXT = %w[rb rbi rake erb haml slim gemspec rs go py ts tsx js jsx mjs c h cc cpp java kt swift
                 sh bash zsh yml yaml json toml md sql proto graphql gql lock txt].freeze
   IDENT = /[A-Za-z_][A-Za-z0-9_]*[?!=]?/.freeze
@@ -56,6 +62,78 @@ module Prlink
         "where" => where, "candidates" => candidates.map(&:as_json), "chosen" => chosen&.as_json,
         "existing" => existing
       }
+    end
+  end
+
+  # ---------- settings and log ----------
+
+  # What the hook does with a PR: "on" links it, "report" only says what could be
+  # linked, "off" ignores it. The most specific of repo, owner and default wins.
+  module Settings
+    MODES = %w[on report off].freeze
+    SCOPE = %r{\A[\w.-]+(?:/[\w.-]+)?\z}.freeze
+
+    module_function
+
+    def path
+      File.join(ENV["XDG_CONFIG_HOME"] || File.expand_path("~/.config"), "pr_links", "config.json")
+    end
+
+    def load
+      return {} unless File.file?(path)
+
+      conf = JSON.parse(File.read(path))
+      modes = [conf["auto"], *(conf["scopes"] || {}).values].compact
+      raise UsageError, "#{path}: a mode is one of #{MODES.join(", ")}" unless (modes - MODES).empty?
+
+      conf
+    rescue JSON::ParserError => e
+      raise UsageError, "#{path}: #{e.message}"
+    end
+
+    def mode(repo)
+      conf = load
+      scopes = conf["scopes"] || {}
+      scopes[repo.downcase] || scopes[repo.downcase.split("/").first] || conf["auto"] || "report"
+    end
+
+    def set(mode, scope)
+      conf = load
+      scope ? (conf["scopes"] ||= {})[scope.downcase] = mode : conf["auto"] = mode
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, JSON.pretty_generate(conf) + "\n")
+    end
+  end
+
+  # One JSON object per run, hook decision and cop index built. Never the body.
+  module Log
+    MAX = 1_048_576
+
+    module_function
+
+    def path
+      File.join(ENV["XDG_STATE_HOME"] || File.expand_path("~/.local/state"), "pr_links", "log.jsonl")
+    end
+
+    # Keeps the current file and the one before it.
+    def write(event, fields)
+      FileUtils.mkdir_p(File.dirname(path))
+      File.rename(path, "#{path}.1") if File.size?(path).to_i > MAX
+      File.open(path, "a", 0o600) { |f| f.write(JSON.generate({ "at" => Time.now.utc.iso8601, "event" => event }.merge(fields)) + "\n") }
+    rescue SystemCallError, JSON::GeneratorError
+      nil # logging never fails a run
+    end
+
+    def tail(count)
+      ["#{path}.1", path].select { |f| File.file?(f) }.flat_map { |f| File.readlines(f) }.last(count).map do |l|
+        JSON.parse(l)
+      rescue JSON::ParserError
+        nil
+      end.compact
+    end
+
+    def clock
+      Process.clock_gettime(Process::CLOCK_MONOTONIC)
     end
   end
 
@@ -528,8 +606,8 @@ module Prlink
       @bin == tool ? tool : "#{tool} (#{@bin})"
     end
 
-    # names prlink as the caller in `rq --usage`; trekr ignores it
-    CALLER_ENV = { "RQ_CALLER" => "prlink" }.freeze
+    # names pr_links as the caller in `rq --usage`; trekr ignores it
+    CALLER_ENV = { "RQ_CALLER" => "pr_links" }.freeze
 
     # [parsed JSON or nil, exit status or nil]
     def call(dir, *args)
@@ -600,12 +678,279 @@ module Prlink
     end
   end
 
+  # ---------- RuboCop cops ----------
+
+  # Where each cop is defined and documented, per gem version.
+  module Cops
+    SEGMENT = /[A-Z][A-Za-z0-9]*/.freeze
+    NAME = %r{\A#{SEGMENT}(?:/#{SEGMENT})+\z}.freeze
+    PROSE = %r{(?<![[:alnum:]_/.`\[\-@:\#])#{SEGMENT}(?:/#{SEGMENT})+(?![[:alnum:]_/`\]\-]|\.[[:alnum:]])}.freeze
+    RUBYGEMS = "https://rubygems.org"
+    # Asking rubygems.org about any other gem from a private source would leak its name.
+    PUBLIC = /\Arubocop(?:-(?:ast|rails|rspec|rspec_rails|performance|minitest|rake|factory_bot|capybara|thread_safety|sorbet|shopify|graphql|packaging|sequel|i18n|md))?\z/.freeze
+
+    class FetchError < StandardError; end
+
+    # A cop gem at a version: from rubygems.org, or (remote and revision set) a git source.
+    Spec = Struct.new(:name, :version, :remote, :revision, :pinned, :private, keyword_init: true) do
+      def to_s
+        "#{name} #{revision ? revision[0, 7] : version}"
+      end
+
+      def key
+        "#{name}-#{revision || version}"
+      end
+    end
+
+    module_function
+
+    # [[cop name, line], ...] of the cops a source file defines. Nesting is read
+    # from indentation, so a file using syntax newer than this Ruby still scans.
+    def scan(src)
+      stack = []
+      src.each_line.with_index(1).map do |l, n|
+        m = l.match(/\A(\s*)(class|module)\s+((?:::)?[A-Z]\w*(?:::[A-Z]\w*)*)(?:\s*<\s*([\w:]+))?/) or next
+        stack.pop while stack.any? && stack.last[0] >= m[1].size
+        in_class = stack.any? { |_, kind, _| kind == "class" }
+        stack << [m[1].size, m[2], m[3].delete_prefix("::")]
+        next if in_class || m[2] == "module" || m[4].nil?
+
+        fqn = stack.map(&:last).join("::")
+        name = badge(fqn)
+        [name, n] if name.match?(NAME) && !name.start_with?("Cop/") && (fqn.match?(/(\A|::)Cop::/) || m[4].match?(/(\A|::)Cop(::|\z)/))
+      end.compact
+    end
+
+    # RuboCop::Cop::Badge.for: what RuboCop calls a cop class.
+    def badge(fqn)
+      parts = fqn.split("::")
+      (parts.size >= 4 ? parts.drop(2) : parts.last(2)).join("/")
+    end
+
+    # The specs of a Gemfile.lock, but for PATH gems: their cops are the repo's own.
+    def locked(lock)
+      section = nil
+      remotes = []
+      revision = nil
+      lock.to_s.each_line.map do |l|
+        case l.chomp
+        when /\A\S/
+          section = l.chomp
+          remotes = []
+          revision = nil
+        when /\A  remote: (.+)/ then remotes << Regexp.last_match(1)
+        when /\A  revision: (\h+)/ then revision = Regexp.last_match(1)
+        when /\A {4}(\S+) \(([^)-]+)/
+          name, version = Regexp.last_match.captures
+          next if section == "PATH"
+          next Spec.new(name: name, version: version, pinned: true, revision: revision, remote: (remotes.first if revision),
+                        private: !revision && remotes.any? { |r| r.chomp("/") != RUBYGEMS } && !name.match?(PUBLIC))
+        end
+        nil
+      end.compact
+    end
+
+    # Gems a .rubocop.yml names.
+    def configured(yml)
+      conf = YAML.safe_load(yml.to_s, [Symbol, Regexp], [], true)
+      return [] unless conf.is_a?(Hash)
+
+      listed = conf.values_at("require", "plugins").flat_map { |v| v.is_a?(Array) ? v : [v] }.compact
+      named = listed.map { |v| v.is_a?(Hash) ? v.keys.first : v }
+      (named + (conf["inherit_gem"].is_a?(Hash) ? conf["inherit_gem"].keys : [])).map(&:to_s).grep(/\A[\w-]+\z/)
+    rescue Psych::Exception
+      []
+    end
+
+    # The index of each gem version, built on first use and kept: a released version never changes.
+    class Store
+      FORMAT = 1
+      LATEST_TTL = 86_400
+
+      def initialize(dir, fetch: nil, remote_tags: nil)
+        @dir = dir
+        @fetch = fetch || method(:http_get)
+        @remote_tags = remote_tags || method(:ls_remote)
+      end
+
+      # The cop gems a commit uses, at the versions it pins.
+      def specs(git, sha)
+        file = ->(path) { git.lines(sha, path)&.join("\n") }
+        configured = Cops.configured(file.call(".rubocop.yml"))
+        cops = ->(name) { (name.include?("rubocop") && name != "rubocop-ast") || configured.include?(name) }
+        pinned = Cops.locked(file.call("Gemfile.lock")).select { |s| cops.call(s.name) }
+        return pinned if pinned.any?
+
+        declared = ["Gemfile", *git.files(sha).grep(%r{\A[^/]+\.gemspec\z})].flat_map do |f|
+          file.call(f).to_s.scan(/^[^#\n]*?(?:gem|dependency)[\s(]+["']([\w-]+)["']/).flatten.select { |n| cops.call(n) }
+        end
+        return [] if declared.empty? && !git.tree(sha).key?(".rubocop.yml")
+
+        ["rubocop", *declared, *configured].uniq.map do |n|
+          # Without a lockfile to say where a gem comes from, only known-public names are looked up.
+          Spec.new(name: n, private: !n.match?(PUBLIC))
+        end
+      end
+
+      # {"cops" => {name => {"path", "line", "source", "docs"}}, ...}, plus "cached".
+      def index(spec, refresh: false)
+        raise FetchError, "#{spec.name} is not known to be on rubygems.org, so it was not looked up" if spec.private
+
+        spec.version ||= latest(spec.name, refresh)
+        path = File.join(@dir, "#{spec.key}.json")
+        cached = read(path) unless refresh
+        return cached.merge("cached" => true) if cached
+
+        started = Log.clock
+        begin
+          built = build(spec)
+        rescue FetchError => e
+          Log.write("index", "gem" => spec.name, "version" => spec.version, "error" => e.message)
+          raise
+        end
+        write(path, JSON.generate(built))
+        Log.write("index", "gem" => spec.name, "version" => spec.version, "cops" => built["cops"].size, "seconds" => (Log.clock - started).round(1))
+        built.merge("cached" => false)
+      end
+
+      private
+
+      def read(path)
+        v = JSON.parse(File.read(path))
+        v if v["format"] == FORMAT
+      rescue SystemCallError, JSON::ParserError
+        nil
+      end
+
+      def write(path, text)
+        FileUtils.mkdir_p(File.dirname(path))
+        tmp = "#{path}.tmp#{Process.pid}"
+        File.write(tmp, text)
+        File.rename(tmp, path)
+      end
+
+      def latest(name, refresh)
+        path = File.join(@dir, "#{name}.latest")
+        return File.read(path) if !refresh && File.file?(path) && Time.now - File.mtime(path) < LATEST_TTL
+
+        version = JSON.parse(get!("#{RUBYGEMS}/api/v1/versions/#{name}/latest.json"))["version"]
+        raise FetchError, "rubygems.org has no #{name}" if version.nil? || version == "unknown"
+
+        write(path, version)
+        version
+      end
+
+      def build(spec)
+        files, repo, ref = spec.revision ? from_git(spec) : from_gem(spec)
+        cops = {}
+        files.each do |path, src|
+          Cops.scan(src).each do |name, line|
+            source = "https://github.com/#{repo}/blob/#{ref}/#{path}#L#{line}" if repo && ref
+            cops[name] ||= { "path" => path, "line" => line, "source" => source }
+          end
+        end
+        add_docs(spec, cops) if repo&.start_with?("rubocop/") && !spec.revision
+        { "format" => FORMAT, "gem" => spec.name, "version" => spec.version, "revision" => spec.revision,
+          "repo" => repo, "ref" => ref, "cops" => cops }
+      end
+
+      def from_gem(spec)
+        files = {}
+        meta = ""
+        each_entry(get!("#{RUBYGEMS}/downloads/#{spec.name}-#{spec.version}.gem")) do |name, data|
+          meta = gunzip(data) if name == "metadata.gz"
+          next unless name == "data.tar.gz"
+
+          each_entry(gunzip(data)) { |path, src| files[path] = utf8(src) if path.match?(%r{\Alib/.*\.rb\z}) }
+        end
+        uris = utf8(meta).scan(/^\s*(?:source_code_uri|homepage): (\S+)$/).flatten
+        uri = uris.sort_by { |u| u.include?("/tree/") ? 0 : 1 }.map { |u| u.match(%r{github\.com/([\w.-]+/[\w.-]+)(?:/tree/([^/\s"']+))?}) }.compact.first
+        return [files, nil, nil] unless uri
+
+        repo = uri[1].delete_suffix(".git")
+        [files, repo, release_ref(spec, repo, uri[2], files)]
+      rescue Gem::Package::Error, Zlib::Error, ArgumentError => e
+        raise FetchError, "#{spec}: unreadable gem: #{e.message}"
+      end
+
+      # The ref a release was cut from, proven by a file that reads the same there as in the gem.
+      def release_ref(spec, repo, named, files)
+        path, src = files.find { |_, text| Cops.scan(text).any? }
+        return unless path
+
+        tags = @remote_tags.call(repo)
+        [named, "v#{spec.version}", spec.version].compact.uniq.find do |ref|
+          tags.include?(ref) && utf8(@fetch.call("https://raw.githubusercontent.com/#{repo}/#{ref}/#{path}").to_s) == src
+        end
+      end
+
+      def from_git(spec)
+        repo = spec.remote[%r{github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?\z}, 1]
+        Dir.mktmpdir do |tmp|
+          git = Git.new(tmp)
+          ok = git.run("init", "-q") && git.run("fetch", "-q", "--depth", "1", spec.remote, spec.revision)
+          raise FetchError, "cannot fetch #{spec} from #{spec.remote}" unless ok
+
+          paths = git.files(spec.revision).grep(%r{(\A|/)lib/.*\.rb\z})
+          [paths.map { |f| [f, git.lines(spec.revision, f).join("\n")] }.to_h, repo, spec.revision[0, 7]]
+        end
+      end
+
+      # docs.rubocop.org keeps each minor version; a cop links there only when its page has the anchor.
+      def add_docs(spec, cops)
+        root = "https://docs.rubocop.org/#{spec.name}/#{spec.version.split(".").first(2).join(".")}"
+        cops.group_by { |name, _| File.dirname(name) }.each do |dept, group|
+          page = "#{root}/cops_#{dept.downcase.tr("/", "_")}.html"
+          ids = @fetch.call(page).to_s.b.scan(/<h[1-6] id="([^"]+)"/).flatten
+          group.each do |name, cop|
+            id = name.downcase.delete("/")
+            cop["docs"] = "#{page}##{id}" if ids.include?(id)
+          end
+        end
+      end
+
+      def each_entry(tar)
+        Gem::Package::TarReader.new(StringIO.new(tar)).each { |e| yield e.full_name, e.read.to_s if e.file? }
+      end
+
+      def gunzip(data)
+        Zlib::GzipReader.new(StringIO.new(data)).read.b
+      end
+
+      def utf8(s)
+        s.dup.force_encoding(Encoding::UTF_8).scrub
+      end
+
+      def get!(url)
+        @fetch.call(url) or raise FetchError, "#{url}: not found"
+      end
+
+      # The body, or nil on a 404.
+      def http_get(url)
+        URI.parse(url).open("rb", open_timeout: 10, read_timeout: 30, &:read)
+      rescue OpenURI::HTTPError => e
+        return if e.io.status.first == "404"
+
+        raise FetchError, "#{url}: #{e.message}"
+      rescue SystemCallError, SocketError, Timeout::Error, OpenSSL::SSL::SSLError, EOFError => e
+        raise FetchError, "#{url}: #{e.message}"
+      end
+
+      def ls_remote(repo)
+        out, err, st = Open3.capture3(GIT_ENV.merge("GIT_TERMINAL_PROMPT" => "0"), "git", "ls-remote", "--tags", "https://github.com/#{repo}.git")
+        raise FetchError, "tags of #{repo}: #{err.strip}" unless st.success?
+
+        out.scan(%r{refs/tags/(\S+)$}).flatten
+      end
+    end
+  end
+
   # ---------- the run ----------
 
   class Linker
     attr_reader :warnings
 
-    def initialize(git:, base_repo:, head_repo:, base:, head:, trekr:, rq:, cache:)
+    def initialize(git:, base_repo:, head_repo:, base:, head:, trekr:, rq:, cache:, cops:)
       @git = git
       @base_repo = base_repo
       @head_repo = head_repo
@@ -614,6 +959,7 @@ module Prlink
       @trekr = trekr
       @rq = rq
       @cache = cache
+      @cops = cops
       @changed = git.changed(base, head)
       @memo = {}
       @warnings = []
@@ -640,6 +986,20 @@ module Prlink
       snapshot_at(sha(side))
     end
 
+    SNAPSHOT_DAYS = 14
+    CLONE_DAYS = 60
+
+    # Snapshots are whole checkouts, one per sha, so unused ones go. Cop indexes are small and stay.
+    def self.prune(cache)
+      { "clones/*" => CLONE_DAYS, "*__*/*" => SNAPSHOT_DAYS }.each do |glob, days|
+        Dir.glob(File.join(cache, glob)).each do |dir|
+          FileUtils.rm_rf(dir) if Time.now - File.mtime(dir) > days * 86_400
+        rescue Errno::ENOENT
+          nil # another run pruned it
+        end
+      end
+    end
+
     # A shared clone checked out at the sha, so trekr and rq answer for that commit
     # without touching the user's checkout.
     def snapshot_at(s)
@@ -653,6 +1013,7 @@ module Prlink
           system(GIT_ENV, "git", "-C", tmp, "checkout", "-q", "--detach", s, exception: true)
           File.rename(tmp, dir)
         end
+        FileUtils.touch(dir) # prune keeps what is in use
         dir = File.realpath(dir) # trekr and rq report roots resolved (/var -> /private/var)
         # A query on a cold checkout can answer while its first index is still running.
         @trekr.index(dir) if ruby_repo? && @trekr.ok?
@@ -738,6 +1099,18 @@ module Prlink
         cand = file_cand(path)
         refs << ref.apply(left("a path in plain text; put it in backticks to link it", [cand]))
       end
+      text.to_enum(:scan, Cops::PROSE).each do
+        m = Regexp.last_match
+        next if taken.any? { |r| r.cover?(m.begin(0)) } || exists_anywhere?(m[0])
+
+        # Prose pairs words with a slash too (`Client/Server`): only a known cop is a ref.
+        out = @memo[[:cop, m[0]]] ||= resolve_cop(m[0])
+        next unless out.chosen
+
+        ref = new_ref(site.start + m.begin(0), site.start + m.end(0), "cop")
+        ref.query = m[0]
+        refs << ref.apply(out)
+      end
       refs.sort_by(&:start)
     end
 
@@ -751,6 +1124,7 @@ module Prlink
       return ["path", -> { resolve_path(c, nil, nil, strict: c.include?("/") || code_ext?(c)) }] if path_like?(c)
       return ["other", -> { left("not a path, constant or method name") }] if c.empty? || c.start_with?("-")
       return ["other", -> { left("holds spaces, and is not a file at head or base") }] if c.match?(/\s/)
+      return ["cop", -> { @memo[[:cop, c]] ||= resolve_cop(c) }] if c.match?(Cops::NAME)
       return ["constant", -> { resolve_constant(c.delete_prefix("::")) }] if c.match?(CONST)
       if (m = c.match(QUALIFIED))
         return ["owner_method", -> { resolve_qualified(m[1].delete_prefix("::"), m[2], m[3]) }]
@@ -1191,6 +1565,64 @@ module Prlink
       parts.include?(seg) || parts.include?(snake)
     end
 
+    # ---------- cops ----------
+
+    def resolve_cop(name)
+      %i[head base].each do |side|
+        sites = local_cops(side).select { |s| s[:name] == name }
+        next if sites.empty?
+
+        return place(side, sites[0][:path], sites[0][:line], name: name.split("/").last, tool: "rubocop", owner: name) if sites.size == 1
+
+        return ambiguous("#{name} is defined in #{sites.size} places", sites.map { |s| cand(side, s[:path], s[:line], tool: "rubocop", owner: name) })
+      end
+
+      dept = File.dirname(name)
+      known = local_cops(:head).any? { |s| File.dirname(s[:name]) == dept }
+      failed = []
+      cop_gems(dept).each do |spec|
+        index = @cops.index(spec)
+        known ||= index["cops"].any? { |n, _| File.dirname(n) == dept }
+        cop = index["cops"][name] or next
+        return gem_cop(name, cop, index, spec)
+      rescue Cops::FetchError => e
+        failed << e.message
+      end
+      return unresolved("no index to look #{name} up in: #{failed.uniq.join("; ")}", cause: "fetch_failed") if failed.any?
+      return left("not a path, constant, cop or method name") unless known
+
+      unresolved("no cop #{name} in this repo or #{cop_gems(dept).join(", ")}")
+    end
+
+    def gem_cop(name, cop, index, spec)
+      where = "#{spec}: #{cop["path"]}:#{cop["line"]}"
+      url = cop["docs"] || cop["source"]
+      return unresolved("#{name} is defined outside the repo, with no public docs or source", cause: "external", where: where) unless url
+
+      linked(Candidate.new(url: url, repo: index["repo"], path: cop["path"], line: cop["line"], tool: "rubocop", owner: name, evidence: where),
+             ("no lockfile pins #{spec.name}; linked at its latest release" unless spec.pinned))
+    end
+
+    # The gems to look in, likeliest first, so a hit spares indexing the rest.
+    def cop_gems(dept)
+      @cop_gems ||= @cops.specs(@git, @head)
+      own = dept.split("/").first.downcase
+      @cop_gems.sort_by.with_index do |s, i|
+        [s.name.delete("_").end_with?("-#{own}") ? 0 : (s.name == "rubocop" ? 1 : 2), i]
+      end
+    end
+
+    # Cops the repo defines, wherever it keeps them.
+    def local_cops(side)
+      @local_cops ||= {}
+      @local_cops[side] ||= begin
+        paths = @git.run("grep", "-lEz", "Cop::|module Cop", sha(side), "--", "*.rb").to_s.split("\0").map { |p| p.delete_prefix("#{sha(side)}:") }
+        paths.reject { |p| test_file?(p) }.flat_map do |path|
+          Cops.scan(@git.lines(sha(side), path).join("\n")).map { |name, line| { name: name, path: path, line: line } }
+        end
+      end
+    end
+
     # ---------- placing a target ----------
 
     # Verify the line names the definition, move it to base when it is unchanged
@@ -1388,7 +1820,7 @@ module Prlink
     module_function
 
     def summary(refs, tools_missing, warnings, exit_code)
-      counts = Prlink::STATUSES.map { |s| [s, refs.count { |r| r.status == s }] }.to_h
+      counts = PrLinks::STATUSES.map { |s| [s, refs.count { |r| r.status == s }] }.to_h
       { "refs" => refs.size }.merge(counts).merge("tools_missing" => tools_missing, "warnings" => warnings, "exit" => exit_code)
     end
 
@@ -1456,96 +1888,322 @@ module Prlink
     end
   end
 
+  # ---------- cops command ----------
+
+  # `pr_links cops`: build the indexes ahead of time, or again.
+  module CopsCommand
+    module_function
+
+    def run(opts, cache, stdout, stderr)
+      store = Cops::Store.new(File.join(cache, "cops"))
+      rows = specs(opts, store).map do |spec|
+        index = store.index(spec, refresh: opts[:refresh])
+        { "gem" => spec.name, "version" => spec.version, "revision" => spec.revision, "cops" => index["cops"].size,
+          "with_docs" => index["cops"].count { |_, c| c["docs"] }, "ref" => index["ref"], "cached" => index["cached"], "error" => nil }
+      rescue Cops::FetchError => e
+        { "gem" => spec.name, "version" => spec.version, "revision" => spec.revision, "error" => e.message }
+      end
+      case opts[:format]
+      when :json then stdout.puts JSON.pretty_generate(rows)
+      when :ndjson then rows.each { |r| stdout.puts JSON.generate(r) }
+      else rows.each { |r| text(r, stdout, stderr) }
+      end
+      rows.any? { |r| r["error"] } ? 1 : 0
+    end
+
+    # Each argument is a gem or a repo's directory; with none, the current repo.
+    def specs(opts, store)
+      args = opts[:cops].empty? ? [opts[:dir] || Dir.pwd] : opts[:cops]
+      args.flat_map { |arg| File.directory?(arg) && arg !~ /\A[\w-]+\z/ ? repo_specs(arg, store) : gem_spec(arg) }.uniq(&:key)
+    end
+
+    def gem_spec(arg)
+      m = arg.match(/\A([\w.-]+)(?:@(\d[\w.]*))?\z/) or raise UsageError, "#{arg} is not GEM, GEM@VERSION or a directory"
+      Cops::Spec.new(name: m[1], version: m[2], pinned: !m[2].nil?)
+    end
+
+    def repo_specs(dir, store)
+      top = Git.new(dir).toplevel or raise UsageError, "#{dir} is not in a git checkout; name the gems to index"
+      git = Git.new(top)
+      found = store.specs(git, git.rev("HEAD"))
+      raise UsageError, "no RuboCop gems in #{top}'s Gemfile.lock, Gemfile or gemspec" if found.empty?
+
+      found
+    end
+
+    def text(row, stdout, stderr)
+      name = [row["gem"], row["revision"] ? row["revision"][0, 7] : row["version"]].compact.join(" ")
+      return stderr.puts "#{name}: #{row["error"]}" if row["error"]
+
+      stdout.puts "#{name}: #{row["cops"]} cops, #{row["with_docs"]} with docs#{" (cached)" if row["cached"]}"
+    end
+  end
+
+  # ---------- hook ----------
+
+  # Claude Code's PostToolUse (Bash) hook: after `gh pr create`, or a `gh pr edit`
+  # that sets the body, link the PR and tell Claude which refs need a decision.
+  module Hook
+    # The `if` patterns in hooks.json are best-effort, so the command is checked here too.
+    GH_PR = /(?:^|[;&|(])\s*(?:\w+=\S*\s+)*gh\s+pr\s+(create|edit)\b/.freeze
+    SETS_BODY = /\s(?:-b|-F|--body|--body-file)\b/.freeze
+    # gh prints the PR it touched on a line of its own.
+    PR_URL = %r{^https://github\.com/([\w.-]+/[\w.-]+)/pull/\d+$}.freeze
+    LIMIT = 4000
+
+    module_function
+
+    def run(stdin, stdout)
+      payload = JSON.parse(stdin.read)
+      return unless touches_body?(payload.dig("tool_input", "command").to_s)
+
+      response = payload["tool_response"]
+      urls = response.is_a?(Hash) ? response["stdout"].to_s.lines.map(&:chomp).grep(PR_URL).uniq : []
+      Log.write("hook", "skipped" => "no PR URL in the command's output") if urls.empty?
+      Dir.chdir(payload["cwd"]) if File.directory?(payload["cwd"].to_s)
+      say(stdout, urls.map { |url| link(url) }.compact.join("\n\n"))
+    rescue StandardError => e
+      Log.write("hook", "error" => "#{e.class}: #{e.message}", "trace" => Array(e.backtrace).first(5))
+    end
+
+    # A title or label edit is no reason to rewrite a description, which may be someone else's.
+    def touches_body?(command)
+      verbs = command.scan(GH_PR).flatten
+      verbs.include?("create") || (verbs.include?("edit") && command.match?(SETS_BODY))
+    end
+
+    def link(url)
+      mode = Settings.mode(url[PR_URL, 1])
+      if mode == "off"
+        Log.write("hook", "pr" => url, "skipped" => "auto is off")
+        return
+      end
+      report = StringIO.new
+      note = {}
+      code = CLI.main([url, *("--apply" if mode == "on")], stdin: StringIO.new, stdout: StringIO.new, stderr: report, via: "hook", note: note)
+      return "pr_links could not link #{url}: #{report.string.strip}" if code == 2
+
+      review = to_review(report.string)
+      linked = note["counts"]["linked"]
+      [
+        ("pr_links added links to the description of #{url}. Start from the live body, not a local draft, for any further edit." if note["applied"]),
+        ("pr_links can link #{linked} reference(s) in #{url}: `pr_links #{url} --apply`. `pr_links auto on` makes this automatic; " \
+         "`pr_links auto off` stops this message. Ask the user before changing that setting." if mode == "report" && linked.positive?),
+        ("References in #{url} that pr_links left for you to settle:\n#{review}" unless review.empty?)
+      ].compact.join("\n\n").yield_self { |s| s unless s.empty? }
+    end
+
+    # The report without what needs no decision: links made, refs left alone.
+    def to_review(report)
+      report.split(/^(?=\S)/).reject { |s| s.match?(/\A(?:linked:|left alone|existing links verified|base |head |applied to )/) }.join.strip
+    end
+
+    def say(stdout, context)
+      return if context.empty?
+
+      context = "#{context[0, LIMIT]}\n(cut short; run pr_links on the PR for the rest)" if context.size > LIMIT
+      stdout.puts JSON.generate("hookSpecificOutput" => { "hookEventName" => "PostToolUse", "additionalContext" => context })
+    end
+  end
+
   # ---------- CLI ----------
 
   module CLI
     module_function
 
     HELP = <<~HELP
-      usage: prlink [SOURCE] [options]
+      usage: pr_links [SOURCE] [options]
+             pr_links cops [GEM[@VERSION] | DIR]... [--refresh]
+             pr_links auto [on|report|off [OWNER[/REPO]]]
+             pr_links log [-n N]
 
       Find the code references in a PR description (backticked paths, constants,
       Owner#method / Owner.method / Mod::fn names, bare method names, path:line
-      tokens, and existing GitHub links), resolve each with trekr (Ruby) or rq
-      (everything else), and link it to a permalink pinned at a commit sha.
+      tokens, RuboCop cops, and existing GitHub links), resolve each with trekr
+      (Ruby) or rq (everything else), and link it to a permalink pinned at a
+      commit sha.
 
-      Source (one of; the current directory is the repo unless -C):
-        --body FILE       a draft body; `-` (or a pipe, with no source) reads stdin
-        --pr N            an open PR's body and shas, via `gh pr view`
-        --pr-json FILE    the same from a saved `gh pr view --json body,baseRefOid,headRefOid,headRepository`
+      Source (one of):
+        PR                an open PR: its URL, OWNER/REPO#N, REPO#N, or N
+        --body FILE       a draft body, linked against the local checkout
+        --pr-json FILE    a saved `gh pr view --json body,baseRefOid,headRefOid,headRepository`
+        -                 stdin, the default when piped: a PR as above, else a draft body
+
+      A PR can be linked from any directory. The current checkout serves when one
+      of its remotes is the PR's repo; otherwise the repo is cloned into the cache.
+      REPO#N takes its owner from the current checkout's remotes, else from your
+      GitHub login.
 
       Options:
+        --apply           save the links: edit the PR's description, or FILE (--body)
         -C DIR            the local clone (any directory in it); default: the current directory
-        --repo REPO       the base repo as OWNER/NAME; default: origin's GitHub repo
+        --repo REPO       the base repo as OWNER/NAME, for a bare N, --body or --pr-json;
+                          default: from the checkout's remotes
         --base REV        (--body) the base: any rev, e.g. origin/main, v1.2, HEAD~3;
                           default: origin/HEAD. Links go to merge-base(REV, head).
         --head REV        (--body) the head commit; default HEAD
         -j, --json        report every ref as one JSON document; changes nothing
         -J, --ndjson      the same, one ref per line, then a summary line
         --explain         the text report shows every ref: shape, candidates, evidence
-        --write           save the linked body back to FILE (--body), or `gh pr edit` (--pr)
-        --allow-unpushed  let --write save links to a head commit no remote has
+        --allow-unpushed  let --apply save links to a head commit no remote has
+        --refresh         (cops) rebuild indexes that are already cached
+        -n N              (log) how many entries; default 20
         -h, --help        this help
 
       Base and head: a line unchanged since the base is linked at the base sha
       (stable); new or changed code at the head sha, in the head repo (the fork).
 
-      Output: the body, with links applied, on stdout; the report on stderr. With
-      --json/--ndjson, the refs on stdout instead. --write prints the body too.
+      Cops: a cop (`Style/StringLiterals`) defined in the repo links to its source.
+      One from a gem links to its docs at the version Gemfile.lock pins (the latest
+      release without a lockfile), or to its source at that release's tag when it has
+      no docs page. Each gem version is indexed once and shared by every repo that
+      uses it; `pr_links cops` indexes ahead of time the gems named, or those of the
+      repos (directories) named, or of the current one.
+
+      Auto: in Claude Code, a hook runs this after `gh pr create` and after a
+      `gh pr edit` that sets the body. `on` links the PR, `report` (the default) only
+      tells Claude what could be linked, `off` does nothing. Set it for everything,
+      or for one owner or repo, which then wins. `pr_links auto` shows the settings.
+
+      Log: each run, hook decision and index build is logged, without the body, to
+      ~/.local/state/pr_links/log.jsonl, kept under about 2 MB.
+
+      Output: the body, with links applied, on stdout (nothing with --apply); the
+      report on stderr. With --json/--ndjson, the refs on stdout instead.
 
       Each ref's status: linked, ambiguous (several candidates, or a plain word),
       unresolved (external: a dependency, core or stdlib; not_found; tool_missing;
-      warming), left_alone (with why), existing_ok, existing_wrong (a fix when it is
-      sure), existing_stale (sha not in the clone), existing_unpinned (a branch link).
+      warming; fetch_failed), left_alone (with why), existing_ok, existing_wrong (a
+      fix when it is sure), existing_stale (sha not in the clone), existing_unpinned
+      (a branch link).
 
       Exit codes:
         0  every ref linked, verified or left alone on purpose
-        1  refs to review (ambiguous, unresolved, wrong/stale/unpinned links), or
-           links to a commit no remote has
+        1  refs to review (ambiguous, unresolved, wrong/stale/unpinned links), links
+           to a commit no remote has, or a cop index that could not be built
         2  usage or operational error (bad flag, not a git checkout, body not UTF-8)
 
       Examples:
-        prlink --body /tmp/pr-feature.md
-        prlink --body pr.md --base origin/release --json
-        prlink --pr 42 --repo acme/widget --ndjson
-        prlink --pr 42 --write
-        prlink -C ~/code/widget --body pr.md --base HEAD~1 --explain
+        pr_links widget#42
+        pr_links https://github.com/acme/widget/pull/42 --apply
+        gh pr create --fill | pr_links --apply
+        pr_links acme/widget#42 --ndjson
+        pr_links --body pr.md --base origin/release --json
+        pr_links -C ~/code/widget --body pr.md --base HEAD~1 --explain
+        pr_links cops rubocop-rails@2.23.0 rubocop
+        pr_links cops ~/code/widget ~/code/gadget
+        pr_links auto on acme
+        pr_links log -n 50 --json
 
-      Env: PRLINK_TREKR, PRLINK_RQ (the binaries), PRLINK_CACHE (snapshot clones,
-      default ~/.cache/prlink).
+      Env: PR_LINKS_TREKR, PR_LINKS_RQ (the binaries), PR_LINKS_CACHE (clones,
+      snapshots and cop indexes; default ~/.cache/pr_links; unused clones and
+      snapshots are deleted), PR_LINKS_DEBUG=1 (a trace on an internal error),
+      XDG_CONFIG_HOME, XDG_STATE_HOME.
     HELP
+
+    COMMANDS = %w[cops auto log hook].freeze
 
     def parse(argv)
       opts = {}
       parser = OptionParser.new do |o|
         o.on("--repo REPO") { |v| opts[:repo] = v }
-        o.on("--pr N", Integer) { |v| opts[:pr] = v }
         o.on("--pr-json FILE") { |v| opts[:pr_json] = v }
         o.on("--body FILE") { |v| opts[:body] = v }
         o.on("--base REV") { |v| opts[:base] = v }
         o.on("--head REV") { |v| opts[:head] = v }
         o.on("-C DIR") { |v| opts[:dir] = File.expand_path(v) }
-        o.on("--write") { opts[:write] = true }
+        o.on("--apply") { opts[:apply] = true }
         o.on("--allow-unpushed") { opts[:allow_unpushed] = true }
+        o.on("--refresh") { opts[:refresh] = true }
+        o.on("-n N", Integer) { |v| opts[:count] = v }
         o.on("-j", "--json") { opts[:format] = :json }
         o.on("-J", "--ndjson") { opts[:format] = :ndjson }
         o.on("--explain") { opts[:explain] = true }
         o.on("-h", "--help") { opts[:help] = true }
       end
-      parser.parse!(argv)
-      raise UsageError, "unexpected argument #{argv.first}; see --help" if argv.any?
+      args = parser.parse(argv)
+      if COMMANDS.include?(args.first)
+        opts[args.first.to_sym] = args.drop(1)
+        return opts
+      end
+      raise UsageError, "--refresh goes with `pr_links cops`" if opts[:refresh]
+      raise UsageError, "-n goes with `pr_links log`" if opts[:count]
+      raise UsageError, "one PR at a time: #{args.join(" ")}" if args.size > 1
 
+      if args.first == "-"
+        opts[:stdin] = true
+      elsif args.any?
+        opts[:pr] = pr_ref(args.first) or raise UsageError, "#{args.first} is not a PR (a URL, OWNER/REPO#N, REPO#N or N); see --help"
+      end
       opts
     end
 
-    def gh_json(repo, pr)
-      fields = "body,baseRefName,headRefName,headRepository,headRepositoryOwner,baseRefOid,headRefOid"
-      out, err, st = Open3.capture3("gh", "pr", "view", pr.to_s, *(["-R", repo] if repo), "--json", fields)
-      raise UsageError, "gh pr view #{pr}: #{err.strip}" unless st.success?
+    PR_REF = %r{\A(?:https://github\.com/(?<url_repo>[\w.-]+/[\w.-]+)/pull/(?<url_n>\d+)(?:[/?#]\S*)?
+                  |(?<repo>(?:[\w.-]+/)?[\w.-]+)?\#(?<n>\d+)
+                  |(?<bare>\d+))\z}x.freeze
 
-      JSON.parse(out)
+    # [repo as written (OWNER/NAME, NAME or nil), number], or nil when `s` names no PR.
+    def pr_ref(s)
+      m = s.strip.match(PR_REF) or return
+      [m[:url_repo] || m[:repo], (m[:url_n] || m[:n] || m[:bare]).to_i]
+    end
+
+    def gh(*args, stdin: "")
+      out, err, st = Open3.capture3("gh", *args, stdin_data: stdin)
+      raise UsageError, "gh #{args.first(2).join(" ")}: #{err.strip}" unless st.success?
+
+      out.force_encoding(Encoding::UTF_8)
     rescue SystemCallError => e
-      raise UsageError, "gh pr view #{pr}: #{e.message}"
+      raise UsageError, "gh #{args.first(2).join(" ")}: #{e.message}"
+    end
+
+    def gh_pr(repo, number, fields)
+      JSON.parse(gh("pr", "view", number.to_s, "-R", repo, "--json", fields))
+    end
+
+    # {remote name => OWNER/NAME} of the checkout's GitHub remotes.
+    def github_remotes(git)
+      return {} unless git
+
+      git.run("remote").to_s.split("\n").map { |r| [r, remote_repo(git, r)] }.select(&:last).to_h
+    end
+
+    # A fork's PRs live in the repo it was forked from, which `upstream` names by convention.
+    def pr_repo(named, remotes)
+      return named if named&.include?("/")
+
+      default = remotes["upstream"] || remotes["origin"]
+      if named
+        ordered = [default, *remotes.values].compact
+        return ordered.find { |r| r.split("/").last.casecmp?(named) } || "#{gh("api", "user", "--jq", ".login").strip}/#{named}"
+      end
+      default or raise UsageError, "which repo? no GitHub remote here; write OWNER/REPO#N"
+    end
+
+    # The checkout a PR is linked from: the current one when it is a clone of the
+    # PR's repo (or -C says to use it), else a clone of our own.
+    def pr_checkout(git, repo, remotes, trusted, cache)
+      return git if git && (trusted || remotes.values.any? { |r| r.casecmp?(repo) })
+
+      dir = File.join(cache, "clones", repo.downcase.sub("/", "__"))
+      unless File.directory?(dir)
+        FileUtils.mkdir_p(File.dirname(dir))
+        tmp = "#{dir}.tmp#{Process.pid}"
+        gh("repo", "clone", repo, tmp, "--", "-q", "--no-checkout")
+        File.rename(tmp, dir)
+      end
+      FileUtils.touch(dir)
+      Git.new(dir)
+    end
+
+    # The commit, fetched from the PR's repo when the clone lacks it. Leaves the
+    # user's refs and FETCH_HEAD alone.
+    def pr_commit(git, remotes, repo, sha, refspec)
+      git.rev(sha) || begin
+        remote = remotes.key(remotes.values.find { |r| r.casecmp?(repo) }) || "origin"
+        git.run("fetch", "-q", "--no-write-fetch-head", remote, refspec)
+        git.rev(sha)
+      end or raise UsageError, "commit #{sha.to_s[0, 7]} is not in #{git.dir}, and fetching #{refspec} did not bring it"
     end
 
     def remote_repo(git, remote)
@@ -1584,33 +2242,111 @@ module Prlink
       git.shallow? ? " This is a shallow clone: `git fetch --deepen=200` (or `git fetch --unshallow`) and retry." : ""
     end
 
-    def main(argv, stdin: $stdin, stdout: $stdout, stderr: $stderr)
+    # `note` collects what the log says about the run.
+    def main(argv, stdin: $stdin, stdout: $stdout, stderr: $stderr, via: "cli", note: {})
+      started = Log.clock
+      code = run(argv, note, stdin: stdin, stdout: stdout, stderr: stderr)
+    rescue UsageError, OptionParser::ParseError, JSON::ParserError => e
+      note["error"] = e.message
+      stderr.puts "pr_links: #{e.message}"
+      code = 2
+    rescue StandardError => e
+      raise if ENV["PR_LINKS_DEBUG"]
+
+      note.update("error" => "#{e.class}: #{e.message}", "trace" => Array(e.backtrace).first(5))
+      stderr.puts "pr_links: internal error: #{e.class}: #{e.message} (`pr_links log --json` has the trace)"
+      code = 2
+    ensure
+      unless note["unlogged"]
+        Log.write("run", { "via" => via, "args" => argv, "exit" => code, "seconds" => (Log.clock - started).round(1) }.merge(note))
+      end
+    end
+
+    def auto(args, opts, stdout)
+      mode, scope, *extra = args
+      if mode
+        raise UsageError, "usage: pr_links auto [on|report|off [OWNER[/REPO]]]" if !Settings::MODES.include?(mode) || extra.any? || (scope && !scope.match?(Settings::SCOPE))
+
+        Settings.set(mode, scope)
+      end
+      conf = { "auto" => "report", "scopes" => {} }.merge(Settings.load)
+      return stdout.puts(JSON.generate(conf)) if opts[:format]
+
+      stdout.puts "auto: #{conf["auto"]}"
+      conf["scopes"].sort.each { |k, v| stdout.puts "  #{k}: #{v}" }
+    end
+
+    def log(opts, stdout)
+      rows = Log.tail(opts[:count] || 20)
+      case opts[:format]
+      when :json then stdout.puts JSON.generate(rows)
+      when :ndjson then rows.each { |r| stdout.puts JSON.generate(r) }
+      else rows.each { |r| stdout.puts log_line(r) }
+      end
+    end
+
+    def log_line(r)
+      what = r["pr"] || (r["gem"] && [r["gem"], r["version"]].compact.join(" ")) || Array(r["args"]).join(" ")
+      counts = r["counts"] && "#{r["counts"]["linked"]} linked, #{Array(r["review"]).size} to review"
+      facts = [("applied" if r["applied"]), counts, ("#{r["cops"]} cops" if r["cops"]), r["skipped"]&.prepend("skipped: "),
+               r["error"]&.prepend("error: "), ("#{r["seconds"]}s" if r["seconds"])].compact.join(", ")
+      "#{Time.parse(r["at"]).localtime.strftime("%Y-%m-%d %H:%M:%S %Z")}  #{(r["via"] || r["event"]).ljust(5)}  #{what}#{": " unless what.empty?}#{facts}"
+    end
+
+    def run(argv, note, stdin:, stdout:, stderr:)
       opts = parse(argv)
       if opts[:help]
+        note["unlogged"] = true
         stdout.write(HELP)
         return 0
       end
-      opts[:body] = "-" if %i[pr pr_json body].none? { |k| opts[k] } && !stdin.tty?
-      sources = %i[pr pr_json body].count { |k| opts[k] }
+      note["unlogged"] = true if opts[:log] || opts[:auto] || opts[:hook] # the hook logs the runs it makes
+      Hook.run(stdin, stdout) if opts[:hook]
+      auto(opts[:auto], opts, stdout) if opts[:auto]
+      log(opts, stdout) if opts[:log]
+      return 0 if note["unlogged"]
+
+      cache = ENV.fetch("PR_LINKS_CACHE", File.expand_path("~/.cache/pr_links"))
+      return CopsCommand.run(opts, cache, stdout, stderr) if opts[:cops]
+
+      opts[:stdin] = true if %i[pr pr_json body].none? { |k| opts[k] } && !stdin.tty?
+      sources = %i[pr pr_json body stdin].count { |k| opts[k] }
       if sources != 1
         stderr.write(HELP) if sources.zero?
-        raise UsageError, "usage: prlink [SOURCE] [options]: give exactly one of --body, --pr, --pr-json (see --help)"
+        raise UsageError, "usage: pr_links [SOURCE] [options]: give exactly one of a PR, --body, --pr-json (see --help)"
       end
-      raise UsageError, "--write takes --pr or --body FILE" if opts[:write] && (opts[:pr_json] || opts[:body] == "-")
-      raise UsageError, "--json and --ndjson only report; drop --write" if opts[:write] && opts[:format]
+      if opts[:stdin]
+        text = read_body("-", stdin)
+        opts[:pr] = pr_ref(text)
+        opts[:body] = "-" unless opts[:pr]
+      end
+      raise UsageError, "--apply takes a PR or --body FILE" if opts[:apply] && (opts[:pr_json] || opts[:body] == "-")
+      raise UsageError, "--json and --ndjson only report; drop --apply" if opts[:apply] && opts[:format]
       raise UsageError, "--base and --head go with --body" if (opts[:base] || opts[:head]) && !opts[:body]
 
       dir = opts[:dir] || Dir.pwd
       raise UsageError, "no directory #{dir}" unless File.directory?(dir)
 
-      top = Git.new(dir).toplevel or raise UsageError, "#{dir} is not in a git checkout"
-      git = Git.new(top)
-      base_repo = opts[:repo] || remote_repo(git, "origin")
-      raise UsageError, "no --repo, and origin is not a GitHub remote" unless base_repo
+      top = Git.new(dir).toplevel
+      raise UsageError, "#{dir} is not in a git checkout" unless top || (opts[:pr] && !opts[:dir])
+
+      git = Git.new(top) if top
+      remotes = github_remotes(git)
+      if opts[:pr]
+        named, number = opts[:pr]
+        base_repo = pr_repo(named || opts[:repo], remotes)
+        note["pr"] = "https://github.com/#{base_repo}/pull/#{number}"
+        meta = gh_pr(base_repo, number, "body,baseRefName,headRefName,headRepository,headRepositoryOwner,baseRefOid,headRefOid")
+        git = pr_checkout(git, base_repo, remotes, opts[:dir], cache)
+        remotes = github_remotes(git)
+      else
+        base_repo = opts[:repo] || remotes["origin"]
+        raise UsageError, "no --repo, and origin is not a GitHub remote" unless base_repo
+      end
 
       warnings = []
       if opts[:body]
-        body = read_body(opts[:body], stdin)
+        body = text || read_body(opts[:body], stdin)
         head_from = opts[:head] || "HEAD"
         head = git.rev(head_from) or raise UsageError, "no commit #{head_from}.#{shallow_hint(git)}"
         base_ref = opts[:base] || git.run("symbolic-ref", "--short", "refs/remotes/origin/HEAD")&.strip || "main"
@@ -1618,14 +2354,19 @@ module Prlink
         head_repo = head_remote_repo(git, head) || base_repo
         base_from = "merge-base of #{base_ref} and #{head_from}"
       else
-        meta = opts[:pr] ? gh_json(base_repo, opts[:pr]) : JSON.parse(read_body(opts[:pr_json], stdin))
+        meta ||= JSON.parse(read_body(opts[:pr_json], stdin))
         body = meta["body"].to_s
-        head = git.rev(meta["headRefOid"]) or
-          raise UsageError, "head #{meta["headRefOid"].to_s[0, 7]} is not in #{top}; fetch the PR branch first"
-        base_tip = git.rev(meta["baseRefOid"]) or raise UsageError, "base #{meta["baseRefOid"].to_s[0, 7]} is not in #{top}; fetch first"
-        head_repo = meta.dig("headRepository", "nameWithOwner") ||
-                    [meta.dig("headRepositoryOwner", "login"), meta.dig("headRepository", "name")].compact.join("/")
-        head_repo = base_repo if head_repo.to_s.empty? || !head_repo.include?("/")
+        head, base_tip = meta.values_at("headRefOid", "baseRefOid")
+        if opts[:pr]
+          head = pr_commit(git, remotes, base_repo, head, "refs/pull/#{number}/head")
+          base_tip = pr_commit(git, remotes, base_repo, base_tip, base_tip)
+        else
+          head = git.rev(head) or raise UsageError, "head #{meta["headRefOid"].to_s[0, 7]} is not in #{git.dir}; fetch the PR branch first"
+          base_tip = git.rev(base_tip) or raise UsageError, "base #{meta["baseRefOid"].to_s[0, 7]} is not in #{git.dir}; fetch first"
+        end
+        head_repo = meta.dig("headRepository", "nameWithOwner").to_s
+        head_repo = [meta.dig("headRepositoryOwner", "login"), meta.dig("headRepository", "name")].compact.join("/") if head_repo.empty?
+        head_repo = base_repo unless head_repo.include?("/")
         head_from = "the PR's head"
         base_from = "merge-base of the PR's base and head"
       end
@@ -1638,9 +2379,9 @@ module Prlink
       body = body.delete_prefix(bom)
       linker = Linker.new(
         git: git, base_repo: base_repo, head_repo: head_repo, base: base, head: head,
-        trekr: Trekr.new(ENV.fetch("PRLINK_TREKR", "trekr")),
-        rq: Rq.new(ENV.fetch("PRLINK_RQ", "rq")),
-        cache: ENV.fetch("PRLINK_CACHE", File.expand_path("~/.cache/prlink"))
+        trekr: Trekr.new(ENV.fetch("PR_LINKS_TREKR", "trekr")),
+        rq: Rq.new(ENV.fetch("PR_LINKS_RQ", "rq")),
+        cache: cache, cops: Cops::Store.new(File.join(cache, "cops"))
       )
       refs = linker.analyze(body)
       out = bom + linker.rewrite(body, refs)
@@ -1652,8 +2393,12 @@ module Prlink
         "head" => { "sha" => head, "short" => git.short(head), "repo" => head_repo, "from" => head_from, "pushed" => pushed.call(head) }
       }
       missing = linker.tools_missing
-      warnings.concat(missing.map { |t| "#{t} not found: refs that need it are unresolved (PRLINK_TREKR, PRLINK_RQ name the binaries)" })
+      warnings.concat(missing.map { |t| "#{t} not found: refs that need it are unresolved (PR_LINKS_TREKR, PR_LINKS_RQ name the binaries)" })
       code = refs.any? { |r| REVIEW.include?(r.status) } || sides.values.any? { |s| !s["pushed"] } ? 1 : 0
+      note["counts"] = refs.group_by(&:status).map { |s, rs| [s, rs.size] }.to_h.tap { |h| h["linked"] ||= 0 }
+      note["review"] = refs.select { |r| REVIEW.include?(r.status) }.map { |r| [r.query, r.status, r.reason] }.uniq.first(50)
+      note["warnings"] = warnings if warnings.any?
+      Linker.prune(cache)
       summary = Report.summary(refs, missing, warnings, code)
 
       case opts[:format]
@@ -1663,38 +2408,26 @@ module Prlink
         refs.each { |r| stdout.puts JSON.generate(r.as_json) }
         stdout.puts JSON.generate(sides.merge("head_pushed" => sides["head"]["pushed"], "summary" => summary))
       else
-        stdout.write(out)
+        stdout.write(out) unless opts[:apply]
         Report.text(stderr, refs, sides, warnings, explain: opts[:explain])
-        if opts[:write] && out != bom + body
-          if !sides["head"]["pushed"] && !opts[:allow_unpushed]
-            stderr.puts "not written: head #{sides["head"]["short"]} is on no remote (push it, or --allow-unpushed)"
-          else
-            write_back(opts, base_repo, out, stderr)
-          end
+        return code unless opts[:apply] && out != bom + body
+
+        if !sides["head"]["pushed"] && !opts[:allow_unpushed]
+          note["skipped"] = "head is on no remote"
+          stderr.puts "not applied: head #{sides["head"]["short"]} is on no remote (push it, or --allow-unpushed)"
+        elsif opts[:pr]
+          gh("pr", "edit", number.to_s, "-R", base_repo, "--body-file", "-", stdin: out)
+          note["applied"] = true
+          stderr.puts "applied to #{note["pr"]}"
+        else
+          File.write(opts[:body], out)
+          note["applied"] = true
+          stderr.puts "applied to #{opts[:body]}"
         end
       end
       code
-    rescue UsageError, OptionParser::ParseError, JSON::ParserError => e
-      stderr.puts "prlink: #{e.message}"
-      2
-    rescue StandardError => e
-      raise if ENV["PRLINK_DEBUG"]
-
-      stderr.puts "prlink: internal error: #{e.class}: #{e.message} (PRLINK_DEBUG=1 shows the trace)"
-      2
-    end
-
-    def write_back(opts, repo, out, stderr)
-      if opts[:body]
-        File.write(opts[:body], out)
-      else
-        path = File.join(Dir.tmpdir, "prlink-#{opts[:pr]}.md")
-        File.write(path, out)
-        system("gh", "pr", "edit", opts[:pr].to_s, "-R", repo, "--body-file", path, exception: true)
-      end
-      stderr.puts "wrote #{opts[:body] || "PR ##{opts[:pr]}"}"
     end
   end
 end
 
-exit Prlink::CLI.main(ARGV) if $PROGRAM_NAME == __FILE__
+exit PrLinks::CLI.main(ARGV) if $PROGRAM_NAME == __FILE__

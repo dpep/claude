@@ -5,15 +5,15 @@
 
 require_relative "helper"
 
-class PrlinkLinksTest < Minitest::Test
-  include PrlinkHelper
+class PrLinksLinksTest < Minitest::Test
+  include PrLinksHelper
 
   SEND = "https://github.com/Shopify/spoom/blob/c944a0e/lib/spoom/sorbet/lsp.rb"
 
   def test_keeps_every_hand_made_link
     GOLD["cases"].each_key do |name|
       body = fixture(name)["body"]
-      out, err, = prlink(name, fixture(name))
+      out, err, = pr_links(name, fixture(name))
       urls = links(out).map(&:last)
       fixed = err[/^fixed existing link:\n((?:  .*\n)+)/, 1].to_s
       links(body).each do |text, url|
@@ -27,7 +27,7 @@ class PrlinkLinksTest < Minitest::Test
   def test_fixes_a_line_outside_the_definition
     meta = fixture("spoom-1053")
     meta["body"] = meta["body"].sub("#{SEND}#L35", "#{SEND}#L30")
-    out, err, = prlink("spoom-1053", meta)
+    out, err, = pr_links("spoom-1053", meta)
     assert_includes out, "[`Client#send`](#{SEND}#L35)"
     assert_match(/fixed existing link:\n  `Client#send`: line 30 .* -> 35/, err)
   end
@@ -36,7 +36,7 @@ class PrlinkLinksTest < Minitest::Test
   def test_keeps_a_line_inside_the_definition
     meta = fixture("spoom-1053")
     meta["body"] = meta["body"].sub("#{SEND}#L35", "#{SEND}#L36")
-    out, err, = prlink("spoom-1053", meta)
+    out, err, = pr_links("spoom-1053", meta)
     assert_includes out, "[`Client#send`](#{SEND}#L36)"
     refute_match(/fixed existing link/, err)
   end
@@ -44,7 +44,7 @@ class PrlinkLinksTest < Minitest::Test
   # The hand-made range L164-L169 holds the def (L166): kept whole, never shrunk.
   def test_range_holding_the_definition_is_kept
     model = "https://github.com/dpep/polyid/blob/fa6547d/lib/polyid/model.rb"
-    out, err, = prlink("polyid-72", fixture("polyid-72"))
+    out, err, = pr_links("polyid-72", fixture("polyid-72"))
     assert_includes out, "[`polyid_after_commit`](#{model}#L164-L169)"
     refute_match(/fixed existing link/, err)
   end
@@ -62,7 +62,7 @@ class PrlinkLinksTest < Minitest::Test
 
       [see `Client#send` here](https://example.com)
     MD
-    out, = prlink("spoom-1053", meta)
+    out, = pr_links("spoom-1053", meta)
     assert out.start_with?("[`Client#send`](#{SEND}#L35)\n"), out
     assert_includes out, "```ruby\n`Client#send`\n```"
     assert_includes out, "> `Client#send`\n"
@@ -70,8 +70,8 @@ class PrlinkLinksTest < Minitest::Test
   end
 end
 
-class PrlinkCliTest < Minitest::Test
-  include PrlinkHelper
+class PrLinksCliTest < Minitest::Test
+  include PrLinksHelper
 
   def test_body_file_links_against_local_shas
     clone = clone_for("spoom-1052")
@@ -93,8 +93,8 @@ class PrlinkCliTest < Minitest::Test
   end
 
   def test_usage_error_exits_2
-    _, err, st = Open3.capture3(ENV_VARS, BIN, "--pr", "1", "--body", "x.md")
+    _, err, st = Open3.capture3(ENV_VARS, BIN, "1", "--body", "x.md")
     assert_equal 2, st.exitstatus
-    assert_match(/usage: prlink/, err)
+    assert_match(/usage: pr_links/, err)
   end
 end

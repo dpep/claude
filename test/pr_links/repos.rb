@@ -4,11 +4,11 @@ require "fileutils"
 require_relative "helper"
 
 # Small synthetic repos for the fix tests, after the senior tester's repros.
-# Commits are dated and authored fixed, so their shas are stable and prlink's
+# Commits are dated and authored fixed, so their shas are stable and pr_links's
 # snapshot cache stays warm between runs. Bump VERSION when a builder changes.
 module Repos
   VERSION = 1
-  DIR = File.join(PrlinkHelper::STATE, "repos-v#{VERSION}")
+  DIR = File.join(PrLinksHelper::STATE, "repos-v#{VERSION}")
   GIT_ENV = {
     "GIT_DIR" => nil, "GIT_WORK_TREE" => nil, "GIT_INDEX_FILE" => nil,
     "GIT_AUTHOR_NAME" => "t", "GIT_AUTHOR_EMAIL" => "t@t", "GIT_COMMITTER_NAME" => "t", "GIT_COMMITTER_EMAIL" => "t@t",

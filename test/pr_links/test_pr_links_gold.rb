@@ -1,19 +1,19 @@
 # frozen_string_literal: true
 
 # Gold set: PR descriptions linked by hand. Each body is stripped to its link
-# text, re-linked by prlink against a clone at the PR's own shas, and compared
+# text, re-linked by pr_links against a clone at the PR's own shas, and compared
 # with the original. Every miss, different target and extra link must be
-# explained in gold.yml. A link prlink gets wrong fails the target check unless
+# explained in gold.yml. A link pr_links gets wrong fails the target check unless
 # gold.yml lists it under `wrong`: a known failure, its URL pinned by
-# expected/*.md, for prlink's fix lane.
+# expected/*.md, for pr_links's fix lane.
 #
-# Offline once the clones exist (see PrlinkHelper#clone_for).
+# Offline once the clones exist (see PrLinksHelper#clone_for).
 # UPDATE_GOLDEN=1 rewrites expected/*.md.
 
 require_relative "helper"
 
-class PrlinkGoldTest < Minitest::Test
-  include PrlinkHelper
+class PrLinksGoldTest < Minitest::Test
+  include PrLinksHelper
 
   # [[text, occurrence], url]
   def keyed(pairs)
@@ -21,7 +21,7 @@ class PrlinkGoldTest < Minitest::Test
     pairs.map { |t, u| [[t, seen[t] += 1], u] }
   end
 
-  # Independent of prlink: the link's line holds the name its text cites.
+  # Independent of pr_links: the link's line holds the name its text cites.
   def check_target(text, url, clone)
     if url.start_with?("https://docs.ruby-lang.org/en/")
       return assert_match(%r{\Ahttps://docs\.ruby-lang\.org/en/\d+\.\d+/[\w/]+\.html(#method-[ci]-[\w-]+)?\z}, url)
@@ -47,7 +47,7 @@ class PrlinkGoldTest < Minitest::Test
     define_method("test_#{name.tr("-", "_")}") do
       meta = fixture(name)
       original = meta["body"]
-      out, err, status = prlink(name, meta.merge("body" => strip(original)))
+      out, err, status = pr_links(name, meta.merge("body" => strip(original)))
       expected_file = File.join(__dir__, "expected", "#{name}.md")
       if ENV["UPDATE_GOLDEN"]
         File.write(expected_file, out)

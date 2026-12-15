@@ -1,7 +1,7 @@
 ---
 name: pull-requests
-description: Open, describe, update, and merge GitHub pull requests — open as a draft and mark ready on green CI, write a short title and a description that links every code reference to a pinned permalink, self-review against a quality checklist, read CONTRIBUTING, the AI policy, and any CLA before contributing to a repo you don't own, update with upstream without dismissing approvals, reply to review comments, and merge a stacked PR's base without closing the child. Drives `prlink`, which finds and links the code references in a PR body. Use for "open a PR", "create a draft PR", "mark ready for review", "PR title", "write the PR description", "link the references", "add permalinks", "update the PR", "update branch", "rebase the PR", "keep the approvals", "respond to review comments", "address the feedback", "stacked PR", "retarget the PR", "contribute upstream", or a PR to a repo or fork you don't own. Branching, commits, and rebasing a branch with no PR are the git skill.
-allowed-tools: Bash(gh *), Bash(git *), Bash(prlink *)
+description: Open, describe, update, and merge GitHub pull requests — open as a draft and mark ready on green CI, write a short title and a description that links every code reference to a pinned permalink, self-review against a quality checklist, read CONTRIBUTING, the AI policy, and any CLA before contributing to a repo you don't own, update with upstream without dismissing approvals, reply to review comments, and merge a stacked PR's base without closing the child. Drives `pr_links`, which finds and links the code references in a PR body. Use for "open a PR", "create a draft PR", "mark ready for review", "PR title", "write the PR description", "link the references", "add permalinks", "update the PR", "update branch", "rebase the PR", "keep the approvals", "respond to review comments", "address the feedback", "stacked PR", "retarget the PR", "contribute upstream", or a PR to a repo or fork you don't own. Branching, commits, and rebasing a branch with no PR are the git skill.
+allowed-tools: Bash(gh *), Bash(git *), Bash(pr_links *)
 ---
 
 # Pull requests
@@ -108,57 +108,18 @@ version actually resolved (the lockfile's git revision or release tag), and
 take line numbers from the installed source (the plugin's `find-gem` for Ruby
 gems), not from memory.
 
-### With prlink
+### With pr_links
 
-`prlink` does the linking. It finds every code reference in the body
-(backticked paths, constants, `Owner#method`, `Mod::fn`, bare names,
-`path:line` tokens, existing GitHub links), resolves each with trekr (Ruby) or
-rq (other languages), and pins it at the base sha when the line is unchanged
-there, else at the head (fork) sha. Run it from the clone, or pass `-C DIR`.
-`prlink --help` lists every flag, including `--ndjson` and `--explain`.
+`pr_links` does the linking; the `pr-links` skill covers it in full. A hook may
+already run it when you open a PR or set its body: its report names what it
+linked and which references are left for you. If no report comes, run
+`pr_links <pr-url> --apply` yourself once the PR is open, then settle what it
+leaves. To link a draft first: `pr_links --body /tmp/pr-<branch>.md --apply`.
 
-1. **Report.** Before `gh pr create`, run `prlink --body /tmp/pr-<branch>.md
-   --json` on the draft body (`--base REV` when the base isn't `origin/HEAD`;
-   any rev works, e.g. `HEAD~1`). After, run `prlink --pr <num> --json` on the
-   open PR. Both are read-only: one row per ref with its `status`, `reason`,
-   `candidates` (url, side, path, line, tool, and the line's text as
-   `evidence`) and the `chosen` link.
-2. **Review** the rows that aren't `linked` or `existing_ok`:
-   - `ambiguous` lists candidates: pick one, or write the ref more precisely.
-     A plain word (`price`) is never linked on its own; `price()` or
-     `Item#price` is.
-   - `unresolved` says `external` (a dependency, core, or stdlib: link the
-     installed source by hand, see [Link every reference](#link-every-reference)),
-     `not_found`, `tool_missing`, or `warming` (rq's index is still building:
-     rerun).
-   - `existing_wrong` carries a fix when prlink is sure; `existing_stale` is a
-     sha the clone lacks; `existing_unpinned` is a branch link.
-   - `left_alone` says why (a path in plain text: backtick it).
-3. **Apply.** Rerun without `--json` for the linked body on stdout (report on
-   stderr), or with `--write` to save it (`gh pr edit` for `--pr`). Then add
-   the links you chose by hand. `head_pushed: false` means the head's links
-   would 404: push first (`--write` refuses without `--allow-unpushed`).
-4. **Verify.** Scan the body for backticked `Const` or `#method` names that
-   still aren't links.
-
-Exit 0: nothing to review. 1: refs to review, or an unpushed head. 2: a usage
-or operational error. A rerun on its own output changes nothing.
-
-### Setup
-
-- `prlink` ships in this plugin's `bin/`, so it is on PATH inside Claude Code.
-  Outside Claude Code, see the plugin README's install notes. Ruby 2.6+,
-  stdlib only.
-- `prlink --pr` needs `gh`; `prlink --body FILE` runs without it.
-- Optional, for resolving code references:
-  - `trekr` for Ruby repos: `brew install dpep/tools/trekr` (or `cargo install trekr`)
-  - `rq` for Rust, Go, Python, TypeScript and JavaScript: `brew install dpep/tools/rq`
-    (or `cargo install reference-query`)
-
-  Without them, prlink still links file paths and verifies existing GitHub
-  links, which need only git. A name it would resolve with a missing tool
-  comes back `unresolved` with cause `tool_missing`, and the report names the
-  tool.
+Edit an open PR from its live body (`gh pr view --json body`), not from the
+local draft, which lacks the links. If more than about 10 seconds have passed
+since you read it, read it again before writing: the hook or a person may have
+changed it.
 
 ## Contributing upstream
 

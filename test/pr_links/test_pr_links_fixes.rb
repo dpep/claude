@@ -1,13 +1,13 @@
 # frozen_string_literal: true
 
 # One test per finding from the senior and gold testers, against small
-# synthetic repos (test/repos.rb). Each was seen failing on the old prlink
-# (PRLINK_BIN=<old build> script/prlink-test.sh -n /Fixes/).
+# synthetic repos (test/repos.rb). Each was seen failing on the old pr_links
+# (PR_LINKS_BIN=<old build> script/pr_links-test.sh -n /Fixes/).
 
 require_relative "repos"
 
-class PrlinkFixesTest < Minitest::Test
-  include PrlinkHelper
+class PrLinksFixesTest < Minitest::Test
+  include PrLinksHelper
 
   BASE = "https://github.com/acme/widget/blob/"
   HEAD = "https://github.com/someone/widget/blob/"
@@ -21,7 +21,7 @@ class PrlinkFixesTest < Minitest::Test
     end
   end
 
-  # The --json document for a body, or flunks with what prlink printed.
+  # The --json document for a body, or flunks with what pr_links printed.
   def json(body, **kw)
     out, err, = run_body(body, args: ["--json"], **kw)
     JSON.parse(out)
@@ -127,30 +127,30 @@ class PrlinkFixesTest < Minitest::Test
   end
 
   def test_missing_tool_degrades
-    out, err, st = run_body("`Widget::Added#fresh` and `lib/widget.rb`\n", env: { "PRLINK_TREKR" => "/nonexistent/trekr" })
+    out, err, st = run_body("`Widget::Added#fresh` and `lib/widget.rb`\n", env: { "PR_LINKS_TREKR" => "/nonexistent/trekr" })
     assert_equal 1, st
     refute_match(/\.rb:\d+:in |Errno/, err)
     assert_match(/unresolved \(tool missing\):\n  `Widget::Added#fresh`: trekr \(\/nonexistent\/trekr\) not found/, err)
     assert_includes out, "[`lib/widget.rb`](#{HEAD}"
-    doc = json("`Widget::Added#fresh`\n", env: { "PRLINK_TREKR" => "/nonexistent/trekr" })
+    doc = json("`Widget::Added#fresh`\n", env: { "PR_LINKS_TREKR" => "/nonexistent/trekr" })
     assert_equal ["trekr (/nonexistent/trekr)"], doc["summary"]["tools_missing"]
     assert_equal "tool_missing", doc["refs"][0]["cause"]
   end
 
-  def test_rq_runs_with_prlink_named_as_its_caller
+  def test_rq_runs_with_pr_links_named_as_its_caller
     Dir.mktmpdir do |d|
       log = File.join(d, "caller")
       stub = File.join(d, "rq")
       File.write(stub, "#!/bin/sh\nprintf '%s\\n' \"$RQ_CALLER\" >> #{log}\necho '[]'\n")
       File.chmod(0o755, stub)
-      run_body("`Thing#solo`\n", env: { "PRLINK_RQ" => stub })
-      assert_equal ["prlink"], File.readlines(log, chomp: true).uniq
+      run_body("`Thing#solo`\n", env: { "PR_LINKS_RQ" => stub })
+      assert_equal ["pr_links"], File.readlines(log, chomp: true).uniq
     end
   end
 
   # --- loud where it was quiet ---
 
-  def test_unpushed_head_is_loud_and_write_refuses
+  def test_unpushed_head_is_loud_and_apply_refuses
     Dir.mktmpdir do |d|
       body = File.join(d, "b.md")
       File.write(body, "`Widget::Local#here`\n")
@@ -158,11 +158,11 @@ class PrlinkFixesTest < Minitest::Test
       doc = JSON.parse(Open3.capture3(ENV_VARS, BIN, *args, "--json")[0])
       assert_equal false, doc["head_pushed"]
       assert_equal 1, doc["summary"]["exit"]
-      _, err, st = Open3.capture3(ENV_VARS, BIN, *args, "--write")
+      _, err, st = Open3.capture3(ENV_VARS, BIN, *args, "--apply")
       assert_equal 1, st.exitstatus
-      assert_match(/not written: head \h+ is on no remote/, err)
+      assert_match(/not applied: head \h+ is on no remote/, err)
       assert_equal "`Widget::Local#here`\n", File.read(body)
-      Open3.capture3(ENV_VARS, BIN, *args, "--write", "--allow-unpushed")
+      Open3.capture3(ENV_VARS, BIN, *args, "--apply", "--allow-unpushed")
       assert_match(/\[`Widget::Local#here`\]/, File.read(body))
     end
   end
@@ -247,9 +247,9 @@ class PrlinkFixesTest < Minitest::Test
   end
 
   def test_json_changes_nothing
-    _, err, st = run_body("`Widget::Added#fresh`\n", args: ["--json", "--write"])
+    _, err, st = run_body("`Widget::Added#fresh`\n", args: ["--json", "--apply"])
     assert_equal 2, st
-    assert_match(/only report; drop --write/, err)
+    assert_match(/only report; drop --apply/, err)
   end
 
   def test_explain_shows_every_candidate_and_stdin_is_a_body
@@ -261,14 +261,14 @@ class PrlinkFixesTest < Minitest::Test
   def test_help_documents_every_flag_and_its_examples_parse
     out, _, st = Open3.capture3(BIN, "--help")
     assert_equal 0, st.exitstatus
-    %w[--body --pr --pr-json -C --repo --base --head --json --ndjson --explain --write --allow-unpushed].each do |flag|
+    %w[--body --pr-json -C --repo --base --head --json --ndjson --explain --apply --allow-unpushed --refresh -n].each do |flag|
       assert_match(/^\s+(-\w, )?#{flag}\b.* {2,}\S/, out, "#{flag} has no description")
     end
     assert_match(/^Exit codes:\n  0 .*\n  1 .*\n(.*\n)*?  2 /, out)
     assert_match(/HEAD~/, out)
-    load BIN unless defined?(Prlink::CLI)
-    examples = out[/^Examples:\n((?:  prlink.*\n)+)/, 1].lines
+    load BIN unless defined?(PrLinks::CLI)
+    examples = out[/^Examples:\n((?:  .*\n)+)/, 1].lines
     refute_empty examples
-    examples.each { |l| Prlink::CLI.parse(l.split.drop(1)) }
+    examples.each { |l| PrLinks::CLI.parse(l[/pr_links.*/].split.drop(1)) }
   end
 end

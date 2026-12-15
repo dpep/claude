@@ -1,6 +1,6 @@
 # code
 
-Programming workflow & code-navigation skills. The `rq` and `gqls` skills drive companion CLIs; `find-gem`, `code-gc` and `prlink` ship as scripts.
+Programming workflow & code-navigation skills. The `rq` and `gqls` skills drive companion CLIs; `find-gem`, `code-gc` and `pr_links` ship as scripts.
 
 ## Install
 
@@ -14,10 +14,15 @@ Programming workflow & code-navigation skills. The `rq` and `gqls` skills drive 
 - **git** — branching, commits, rebasing, repo optimization. Subskill: `optimize` (pack consolidation, worktree + branch cleanup, fetch refspec narrowing). Reference: `worktrees` (multi-agent coordination, load on demand).
 - **pull-requests** — open PRs as drafts, write titles and descriptions, link
   every code reference to a pinned permalink, update with upstream without
-  dismissing approvals, and reply to review comments. Drives `prlink`, a Ruby
-  (stdlib-only) script in `bin/` that finds the code references in a PR body
-  and links each one, resolving names with `trekr` (Ruby) or `rq` (other
-  languages) when they are installed. Its suite: `make test-prlink`.
+  dismissing approvals, and reply to review comments. Links through
+  `pr-links`.
+- **pr-links** — link the code references in a PR description (files, names,
+  `path:line`, RuboCop cops) to pinned permalinks. Drives `pr_links`, a Ruby
+  (stdlib-only) script in `bin/` that resolves names with `trekr` (Ruby) or `rq`
+  (other languages) when they are installed. A hook runs it after `gh pr create`
+  and after a `gh pr edit` that sets the body. By default it only reports;
+  `pr_links auto on` lets it edit your PRs, everywhere or for one owner or repo,
+  and `pr_links auto off` silences it. Its suite: `make test-pr_links`.
 - **rq** — find where a symbol is defined via the `rq` CLI; ranks the most-likely
   definition first (prefer over grep/rg for "where is X defined"). Includes
   binary install/update guidance (`brew install dpep/tools/rq`).
@@ -60,7 +65,7 @@ hook reports which are absent and how to get each:
 | `find-skill` | `make -C ~/.claude/plugins/marketplaces/dpep install` |
 | `find-gem` | ships in `bin/` here — the same `make install` symlinks it |
 | `code-gc` | ships in `bin/` here — the same `make install` symlinks it |
-| `prlink` | ships in `bin/` here — the same `make install` symlinks it; resolves names with `trekr` (`brew install dpep/tools/trekr`) and `rq` when present |
+| `pr_links` | ships in `bin/` here — the same `make install` symlinks it; resolves names with `trekr` (`brew install dpep/tools/trekr`) and `rq` when present |
 
 The hook is quiet when everything resolves, and speaks up out loud only when
 *nothing* does — a fresh install you probably meant to finish. If some tools

@@ -1,7 +1,7 @@
-# Every link prlink makes differently from the hand-linked original, misses,
+# Every link pr_links makes differently from the hand-linked original, misses,
 # or adds, with why. The test fails on any link not listed here. `wrong` lists
-# the links prlink gets wrong today (known failures, for its fix lane). Each
-# case's repo is cloned, and its `pr` fetched, into $TMPDIR/prlink-gold.
+# the links pr_links gets wrong today (known failures, for its fix lane). Each
+# case's repo is cloned, and its `pr` fetched, into ~/.cache/pr_links-test.
 #
 # A bare name that is a plain word (`close`, `pluck`) is reported ambiguous with
 # its candidate instead of linked, since prose uses those words too; before that
@@ -27,8 +27,8 @@ cases:
       "`client_notifications_test.rb`": 'names the file, so links the file; the original pinned the new test method''s line'
     missed:
       lsp.rb#L37: 'reported ambiguous; line 37 differs between base and head'
-      "`hover`": 'reported ambiguous with Client#hover as the lone candidate: a plain word, which prose uses too, so prlink asks rather than links'
-      "`read`": 'reported ambiguous with Client#read as the lone candidate: a plain word, which prose uses too, so prlink asks rather than links'
+      "`hover`": 'reported ambiguous with Client#hover as the lone candidate: a plain word, which prose uses too, so pr_links asks rather than links'
+      "`read`": 'reported ambiguous with Client#read as the lone candidate: a plain word, which prose uses too, so pr_links asks rather than links'
   spoom-1054:
     repo: Shopify/spoom
     pr: 1054
@@ -39,7 +39,7 @@ cases:
     missed:
       lsp.rb#L228: 'reported ambiguous; line 228 differs between base and head'
       base.rb#L42: 'reported ambiguous; line 42 differs between base and head (the original meant head)'
-      "`close`": 'reported ambiguous with Client#close as the lone candidate: a plain word, which prose uses too, so prlink asks rather than links'
+      "`close`": 'reported ambiguous with Client#close as the lone candidate: a plain word, which prose uses too, so pr_links asks rather than links'
       LSP spec: prose linked to an external spec, not a code reference
   sorbet-deadcode-173:
     repo: corsonknowles/sorbet-deadcode
@@ -52,7 +52,7 @@ cases:
     different:
       "`Client#start_server`": 'the method''s def line; the original pinned the popen3 call one line below, which the prose describes'
     missed:
-      "`shutdown`": 'reported ambiguous with Client#shutdown as the lone candidate: a plain word, which prose uses too, so prlink asks rather than links'
+      "`shutdown`": 'reported ambiguous with Client#shutdown as the lone candidate: a plain word, which prose uses too, so pr_links asks rather than links'
     extra:
       "`Open3.popen3`": 'stdlib, resolved by trekr; docs for the checkout''s Ruby (3.4, no .ruby-version)'
       "`NoMethodError`": 'core class, resolved by trekr'
@@ -70,7 +70,7 @@ cases:
       "`hybrid_finder_spec.rb`": 'the spec file the PR changes, at head'
 
   # dpep's own PRs, linked by hand. Shorthand used below:
-  #   prose: the link text is prose, not a code span; prlink links only code spans and paths.
+  #   prose: the link text is prose, not a code span; pr_links links only code spans and paths.
   #   not code: a link to a PR, a run or a web page, not a code permalink.
   #   at base: the same definition, linked at base because its line is unchanged there.
   #   at head: the same line, at the PR's head; the original pinned an earlier commit
@@ -108,7 +108,7 @@ cases:
       read as "no translation": prose
       left alone: prose
       sanitize params first: prose
-      "`find_or_create_by` family": 'the link text is more than the code span; prlink links the span alone, to the same line (see extra)'
+      "`find_or_create_by` family": 'the link text is more than the code span; pr_links links the span alone, to the same line (see extra)'
       eviction: prose
       flattens: prose
       caches: prose
@@ -174,7 +174,7 @@ cases:
       "`.from`": 'reported ambiguous: a bare method whose call in the diff trekr does not resolve; it is an RSpec `chain :from`'
       a second time: prose
       "`description`": 'reported ambiguous: trekr does not resolve the RSpec DSL `description do` block'
-      "`a_mac_address` alias": 'the link text is more than the code span; prlink links the span alone, to the same line (see extra)'
+      "`a_mac_address` alias": 'the link text is more than the code span; pr_links links the span alone, to the same line (see extra)'
     extra:
       "`NoMethodError`": core class, resolved by trekr
       "`ArgumentError`": core class, resolved by trekr
@@ -188,7 +188,7 @@ cases:
       "`IPAddr#prefix`": 'stdlib docs; the original pinned the ipaddr gem''s source at v1.2.8'
     missed:
       non-host prefix: prose
-      rescues `IPAddr::Error`: 'the link text is more than the code span; prlink links the span alone, to the class''s docs (see extra); the original pinned the rescue'
+      rescues `IPAddr::Error`: 'the link text is more than the code span; pr_links links the span alone, to the class''s docs (see extra); the original pinned the rescue'
       "`InvalidAddressError` and `AddressFamilyError`": 'reported unresolved (trekr finds neither constant); the original pinned their definitions in the ipaddr gem'
       only the first: prose
       "`description`": 'reported ambiguous: trekr does not resolve the RSpec DSL `description do` block'
@@ -368,9 +368,9 @@ cases:
       now checked before the call: prose
       now listed in the order of the input and the result: prose
       rejected at decoration time: prose
-      "`test_methods`, `test_method_hint`, `test_async`": 'one link over three code spans; prlink links each span to its own test (see extra)'
+      "`test_methods`, `test_method_hint`, `test_async`": 'one link over three code spans; pr_links links each span to its own test (see extra)'
       frozensets: prose
-      "`test_unhashable_thing` and `test_key_order`": 'one link over two code spans; prlink links each span to its own test (see extra)'
+      "`test_unhashable_thing` and `test_key_order`": 'one link over two code spans; pr_links links each span to its own test (see extra)'
     extra:
       "`thing_or_things`": the decorator, at base
       "`test_methods`": at head, new in the PR

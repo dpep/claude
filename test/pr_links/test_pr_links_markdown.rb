@@ -1,16 +1,16 @@
 # frozen_string_literal: true
 
-# Prlink::Markdown.scan: which parts of a body a ref may be found in. Code
+# PrLinks::Markdown.scan: which parts of a body a ref may be found in. Code
 # spans and inline links come back as sites; prose comes back as text sites;
 # everything rendered verbatim or owned by markup comes back as nothing.
 
 require_relative "helper"
-load PrlinkHelper::BIN unless defined?(Prlink::Markdown)
+load PrLinksHelper::BIN unless defined?(PrLinks::Markdown)
 
-class PrlinkMarkdownTest < Minitest::Test
+class PrLinksMarkdownTest < Minitest::Test
   # [[:code, content] | [:link, text, url] | [:text, chars], ...]
   def scan(md)
-    Prlink::Markdown.scan(md).map do |s|
+    PrLinks::Markdown.scan(md).map do |s|
       case s.kind
       when :code then [:code, s.code]
       when :link then [:link, s.text, s.url]

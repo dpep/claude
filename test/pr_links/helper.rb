@@ -6,24 +6,29 @@ require "yaml"
 require "open3"
 require "tmpdir"
 
-module PrlinkHelper
+module PrLinksHelper
   ROOT = File.expand_path("../..", __dir__)
-  # PRLINK_BIN runs the suite against another build (an old one, to see a new test fail).
-  BIN = ENV["PRLINK_BIN"] || File.join(ROOT, "plugins/code/bin/prlink")
+  # PR_LINKS_BIN runs the suite against another build (an old one, to see a new test fail).
+  BIN = ENV["PR_LINKS_BIN"] || File.join(ROOT, "plugins/code/bin/pr_links")
   GOLD = YAML.load_file(File.join(__dir__, "gold.yml"))
   LINK = /\[((?:[^\[\]]|\[[^\]]*\])*)\]\(([^()\s]+)\)/.freeze
-  # Snapshots and indexes persist here between runs; isolated from the user's.
-  STATE = File.join(Dir.tmpdir, "prlink-test")
+  # Snapshots, indexes and clones persist here between runs, apart from the user's. Not in
+  # $TMPDIR: macOS deletes old files there and leaves the directories, so a clone breaks.
+  STATE = File.expand_path("~/.cache/pr_links-test")
   ENV_VARS = {
-    "PRLINK_CACHE" => File.join(STATE, "snapshots"),
+    "PR_LINKS_CACHE" => File.join(STATE, "snapshots"),
     "TREKR_DB" => File.join(STATE, "trekr.db"),
     "TREKR_USAGE" => "off",
     "RQ_DB" => File.join(STATE, "rq.db"),
-    "PRLINK_TREKR" => ENV.fetch("PRLINK_TREKR", "trekr")
+    "XDG_CONFIG_HOME" => File.join(STATE, "config"),
+    "XDG_STATE_HOME" => File.join(STATE, "state"),
+    "PR_LINKS_TREKR" => ENV.fetch("PR_LINKS_TREKR", "trekr")
   }.freeze
+  # Tests that load the script and call into it log there too, not to the user's log.
+  ENV.update(ENV_VARS.slice("XDG_CONFIG_HOME", "XDG_STATE_HOME"))
 
   # Each case's repo is cloned here on first use; offline after that.
-  REPOS = File.join(Dir.tmpdir, "prlink-gold")
+  REPOS = File.join(STATE, "gold")
 
   def fixture(name)
     JSON.parse(File.read(File.join(__dir__, "fixtures", "#{name}.json")))
@@ -53,9 +58,9 @@ module PrlinkHelper
     body.gsub(LINK) { Regexp.last_match(1) }
   end
 
-  # Runs prlink over `meta` (a `gh pr view` JSON) as the gold case `name` sets it up.
+  # Runs pr_links over `meta` (a `gh pr view` JSON) as the gold case `name` sets it up.
   # Returns [stdout, stderr, exit status].
-  def prlink(name, meta)
+  def pr_links(name, meta)
     c = GOLD["cases"].fetch(name)
     Dir.mktmpdir do |d|
       path = File.join(d, "pr.json")

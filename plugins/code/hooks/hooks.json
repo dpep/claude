@@ -9,6 +9,25 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(gh pr create *)",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/pr_links hook",
+            "async": true
+          },
+          {
+            "type": "command",
+            "if": "Bash(gh pr edit *)",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/pr_links hook",
+            "async": true
+          }
+        ]
+      }
     ]
   }
 }

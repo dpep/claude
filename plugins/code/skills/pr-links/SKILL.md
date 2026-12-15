@@ -1,0 +1,82 @@
+---
+name: pr-links
+description: Link the code references in a PR description — files, classes, methods, `path:line`, RuboCop cops — to pinned permalinks with the `pr_links` CLI, and configure or debug the hook that does it automatically after `gh pr create` / `gh pr edit`. Use for "link the references in this PR", "link the cops", "turn auto-linking on/off" (everywhere, or for one org or repo), "why did my PR description change", "why wasn't this linked", "prime / refresh the cop cache", or when a hook reports references left to settle.
+allowed-tools: Bash(pr_links *)
+---
+
+# pr_links
+
+Finds the code references in a PR description and links each to a permalink
+pinned at a commit. `pr_links --help` is the full reference.
+
+```bash
+pr_links widget#42                 # print the linked body; changes nothing
+pr_links <pr-url> --apply          # edit the PR's description
+gh pr create ... | pr_links --apply
+pr_links --body draft.md --apply   # a draft, against the local checkout
+pr_links widget#42 --json          # every ref: status, reason, candidates
+```
+
+A PR works from any directory: the current checkout serves if it is a clone of
+the PR's repo, else the repo is cloned into the cache. `--apply` on a PR is a
+public edit, so run it on the user's own PRs, or when they ask.
+
+## Settle what it leaves
+
+It links only what it is sure of. For the rest (`--json` lists them):
+
+- `ambiguous`: pick a candidate, or write the ref more precisely. A plain word
+  (`price`) is never linked on its own; `price()` or `Item#price` is.
+- `unresolved`: `external` is a dependency, so link its source by hand at the
+  version the lockfile resolves; `not_found`; `tool_missing` (install `trekr`
+  for Ruby, `rq` for the rest); `warming` (rerun); `fetch_failed` (a gem's cops
+  could not be looked up).
+- `existing_wrong` is fixed when it is sure; `existing_stale` is a sha the clone
+  lacks; `existing_unpinned` is a branch link: pin it.
+- `left_alone` says why (a path in plain text: backtick it).
+
+Exit 0: nothing to review. 1: refs to review, or not applied. 2: an error. A
+rerun on its own output changes nothing.
+
+## Automatic linking
+
+A hook runs after `gh pr create`, and after a `gh pr edit` that sets the body.
+It works in the background, so its report arrives on a later turn.
+
+| `pr_links auto ...` | |
+|---|---|
+| `on` | link the PR and report what is left |
+| `report` (default) | change nothing; say what could be linked |
+| `off` | do nothing |
+
+Add an owner or repo to set it there only: `pr_links auto off acme`,
+`pr_links auto on acme/widget`. Repo beats owner beats default. `pr_links auto`
+shows the settings, kept in `~/.config/pr_links/config.json`. Change them only
+when the user asks: `on` lets every session edit their PRs.
+
+## RuboCop cops
+
+`Style/StringLiterals`, in backticks or prose, links to the cop's docs at the
+version `Gemfile.lock` pins. A cop with no docs page for that version links to
+its source at the release tag, and the repo's own cops link to its source.
+
+Each gem version is indexed once and shared by every repo that uses it, so
+projects on different versions sit side by side. It happens on first use;
+`pr_links cops ~/code/widget ~/code/gadget` does it ahead of time, and
+`--refresh` rebuilds (say, when docs for a new release have since appeared).
+Gems from a private source are not looked up: that would send their names to
+rubygems.org.
+
+## When something looks off
+
+`pr_links log` lists recent runs, hook decisions ("auto is off", "no PR URL in
+the command's output") and index builds; `--json` adds the refs left to review
+and any error trace. Nothing logged for a PR means the hook never ran: the
+command was not a `gh pr create` or body edit, or the plugin is not loaded.
+
+## Setup
+
+`pr_links` ships in this plugin's `bin/`, so it is on PATH inside Claude Code;
+the plugin README covers other shells. It needs Ruby 2.6+ (stdlib only), and `gh`
+for PRs. Without `trekr` and `rq` it still links file paths and cops, and
+checks existing links.
