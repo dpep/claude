@@ -17,8 +17,10 @@ pr_links --body draft.md --apply   # a draft, against the local checkout
 pr_links widget#42 --json          # every ref: status, reason, candidates
 ```
 
-A PR works from any directory: the current checkout serves if it is a clone of
-the PR's repo, else the repo is cloned into the cache. `--apply` on a PR is a
+It reads the code in a checkout of the PR's repo, on any branch: the current
+directory, `-C DIR`, or else one it has seen before or `rq` has indexed (it says
+which). If it knows of none, pass `-C DIR` once and it remembers. It never clones;
+with no checkout on the machine, say so rather than cloning one for this. `--apply` on a PR is a
 public edit, so run it on the user's own PRs, or when they ask.
 
 ## Settle what it leaves
@@ -41,7 +43,8 @@ rerun on its own output changes nothing.
 ## Automatic linking
 
 A hook runs after `gh pr create`, and after a `gh pr edit` that sets the body.
-It works in the background, so its report arrives on a later turn.
+It works in the background, so its report arrives on a later turn. It gives up on
+a PR after 5 minutes; for a huge repo, run `pr_links <pr-url>` yourself.
 
 | `pr_links auto ...` | |
 |---|---|
@@ -70,9 +73,16 @@ rubygems.org.
 ## When something looks off
 
 `pr_links log` lists recent runs, hook decisions ("auto is off", "no PR URL in
-the command's output") and index builds; `--json` adds the refs left to review
-and any error trace. Nothing logged for a PR means the hook never ran: the
+the command's output") and cop index builds (`building` when one starts, then
+`built` or `failed`); `--json` adds the refs left to review and any error trace. Nothing logged for a PR means the hook never ran: the
 command was not a `gh pr create` or body edit, or the plugin is not loaded.
+
+Each run in the log ends with its time by step, slowest first:
+`9.1s (trekr index 5.2, cop index 2.4, gh pr view 0.5, snapshot 0.3)`. The first
+run on a commit or gem version is the slow one; later runs reuse its index. A
+`snapshot` is a copy of a commit that no clean worktree has checked out. `--timeout SECONDS` caps a run: it exits 2, applies nothing and names
+the step it stopped in. If that step was `gh pr edit`, check the PR, since the
+edit may have landed.
 
 ## Setup
 

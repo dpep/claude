@@ -138,6 +138,40 @@ class PrLinksCopsTest < Minitest::Test
   end
 
   # Two projects on different versions, one cache: each is indexed at its own.
+  def index_log
+    PrLinks::Log.tail(1000).select { |r| r["event"] == "index" && r["gem"] == @gem }
+  end
+
+  def test_log_says_when_an_index_is_being_built_and_how_it_went
+    @gem = "rubocop-log#{Process.pid}"
+    publish(@gem, "1.0", "acme/cops")
+    spec = Cops::Spec.new(name: @gem, version: "1.0")
+    started = nil
+    building = Cops::Store.new(@dir, fetch: ->(url) { started ||= index_log; @web[url] }, remote_tags: ->(_) { ["v1.0"] })
+    building.index(spec)
+    assert_equal ["building"], started.map { |r| r["state"] }, "logged before the first download"
+    building.index(spec)
+    assert_equal %w[building built], index_log.map { |r| r["state"] }, "a cached index is not a build"
+    assert_equal [1, 0], index_log.last.values_at("cops", "with_docs")
+    building.index(spec, refresh: true)
+    assert_equal [true, true], index_log.last(2).map { |r| r["refresh"] }
+    assert_raises(Cops::FetchError) { building.index(Cops::Spec.new(name: @gem, version: "2.0")) }
+    assert_equal "failed", index_log.last["state"]
+    assert_match(/not found/, index_log.last["error"])
+  end
+
+  def test_a_silent_server_cannot_outlast_the_timeout
+    server = TCPServer.new("127.0.0.1", 0)
+    PrLinks::Steps.start
+    PrLinks::Steps.limit(0.3)
+    started = PrLinks::Log.clock
+    assert_raises(PrLinks::TimedOut) { Cops::Store.new(@dir).send(:http_get, "http://127.0.0.1:#{server.addr[1]}/") }
+    assert_operator PrLinks::Log.clock - started, :<, 5
+  ensure
+    PrLinks::Steps.start
+    server.close
+  end
+
   def test_primes_several_repos_at_their_own_versions
     dirs = { "one" => "1.60.0", "two" => "1.70.0" }.map do |name, version|
       Repos.build("cops-#{name}") do |d|

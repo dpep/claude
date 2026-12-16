@@ -18,6 +18,7 @@ require "open-uri"
 require "rubygems/package"
 require "stringio"
 require "time"
+require "timeout"
 require "yaml"
 require "zlib"
 
@@ -34,6 +35,7 @@ module PrLinks
   GIT_ENV = { "GIT_DIR" => nil, "GIT_WORK_TREE" => nil, "GIT_INDEX_FILE" => nil }.freeze
 
   class UsageError < StandardError; end
+  class TimedOut < UsageError; end
 
   Candidate = Struct.new(:url, :repo, :sha, :side, :path, :line, :end_line, :tool, :evidence, :owner, keyword_init: true) do
     def as_json
@@ -105,7 +107,7 @@ module PrLinks
     end
   end
 
-  # One JSON object per run, hook decision and cop index built. Never the body.
+  # One JSON object per run, hook decision, and cop index build's start and end. Never the body.
   module Log
     MAX = 1_048_576
 
@@ -135,6 +137,97 @@ module PrLinks
     def clock
       Process.clock_gettime(Process::CLOCK_MONOTONIC)
     end
+  end
+
+  # Where a run's time goes, and the --timeout that ends it. The deadline is checked
+  # only between steps and while waiting on a process or a server, never mid-write.
+  module Steps
+    module_function
+
+    def start
+      @started = Log.clock
+      @spent = Hash.new(0.0)
+      @step = @limit = nil
+    end
+
+    def limit(seconds)
+      @limit = seconds
+    end
+
+    # A step inside another counts toward the outer one, so the steps add up to the run.
+    def time(step)
+      raise TimedOut, "#{expired}, before #{step}" if left&.zero?
+      return yield if @step
+
+      began = Log.clock
+      @step = step
+      begin
+        yield
+      ensure
+        @spent[step] += Log.clock - began
+        @step = nil
+      end
+    end
+
+    # Seconds until the deadline, or nil without one.
+    def left
+      @limit && [@started + @limit - Log.clock, 0].max
+    end
+
+    def check!
+      return unless left&.zero?
+
+      raise TimedOut, "#{expired}, during #{@step}#{"; the edit may have gone through" if @step == "gh pr edit"}"
+    end
+
+    def expired
+      "timed out after #{@limit.to_s.delete_suffix(".0")}s"
+    end
+
+    def elapsed
+      (Log.clock - @started).round(1)
+    end
+
+    # {step => seconds}, slowest first, without what rounds to nothing.
+    def spent
+      other = Log.clock - @started - @spent.values.sum
+      @spent.merge("other" => other).map { |k, v| [k, v.round(1)] }.select { |_, v| v.positive? }.sort_by { |_, v| -v }.to_h
+    end
+
+    # Open3.capture3, except that the deadline kills the command and all it started.
+    # Only then does it get its own process group: there, it cannot prompt on the terminal.
+    def capture(env, *cmd, stdin_data: "", **opts)
+      return Open3.capture3(env, *cmd, stdin_data: stdin_data, **opts) unless @limit
+
+      Open3.popen3(env, *cmd, pgroup: true, **opts) do |stdin, stdout, stderr, process|
+        readers = [stdout, stderr].map { |io| Thread.new { io.read } }
+        writer = Thread.new do
+          stdin.write(stdin_data)
+        rescue Errno::EPIPE
+          nil # it exited without reading
+        ensure
+          stdin.close
+        end
+        begin
+          done = [*readers, process].all? { |t| t.join(left) }
+        ensure
+          [*readers, writer].each(&:kill) unless done
+          kill_group(process) unless done
+        end
+        check! unless done
+        [*readers.map(&:value), process.value]
+      end
+    end
+
+    def kill_group(process)
+      Process.kill("TERM", -process.pid)
+      process.join(1)
+      Process.kill("KILL", -process.pid)
+    rescue SystemCallError
+      nil # already gone
+    end
+
+    start
   end
 
   # ---------- markdown ----------
@@ -481,8 +574,17 @@ module PrLinks
     end
 
     def run(*args)
-      out, _err, st = Open3.capture3(GIT_ENV, "git", "-c", "core.quotepath=off", "-C", dir, *args)
+      out, _err, st = Steps.time(args.first == "fetch" ? "git fetch" : "git") do
+        Steps.capture(GIT_ENV, "git", "-c", "core.quotepath=off", "-C", dir, *args)
+      end
       st.success? ? out.force_encoding(Encoding::UTF_8).scrub : nil
+    end
+
+    # {directory => the commit checked out there}
+    def worktrees
+      run("worktree", "list", "--porcelain").to_s.split("\n\n").map do |entry|
+        [entry[/^worktree (.+)$/, 1], entry[/^HEAD (\h+)$/, 1]]
+      end.select { |dir, sha| sha && File.directory?(dir) }.to_h
     end
 
     def toplevel
@@ -594,7 +696,7 @@ module PrLinks
       return @ok unless @ok.nil?
 
       @ok = begin
-        Open3.capture3(CALLER_ENV, @bin, "--version")[2].success?
+        Steps.time(tool) { Steps.capture(CALLER_ENV, @bin, "--version") }[2].success?
       rescue SystemCallError
         false
       end
@@ -602,8 +704,11 @@ module PrLinks
 
     # How the report names it: the tool, and the binary when it is not the default.
     def name
-      tool = self.class.name.split("::").last.downcase
       @bin == tool ? tool : "#{tool} (#{@bin})"
+    end
+
+    def tool
+      self.class.name.split("::").last.downcase
     end
 
     # names pr_links as the caller in `rq --usage`; trekr ignores it
@@ -613,7 +718,7 @@ module PrLinks
     def call(dir, *args)
       @cache.fetch([dir, args]) do
         @cache[[dir, args]] = begin
-          out, _err, st = Open3.capture3(CALLER_ENV, @bin, *args, chdir: dir)
+          out, _err, st = Steps.time(tool) { Steps.capture(CALLER_ENV, @bin, *args, chdir: dir) }
           v = JSON.parse(out)
           [v.is_a?(Hash) && v["error"] ? nil : v, st.exitstatus]
         rescue JSON::ParserError
@@ -654,7 +759,7 @@ module PrLinks
     end
 
     def index(dir)
-      system(@bin, "--index", dir, out: File::NULL, err: File::NULL)
+      Steps.time("trekr index") { Steps.capture(CALLER_ENV, @bin, "--index", dir) }
     rescue SystemCallError
       @ok = false
     end
@@ -675,6 +780,75 @@ module PrLinks
 
     def symbols(dir, path)
       rows(dir, "--symbols", path, "--json")
+    end
+
+    # Where the repos it has indexed are: [[OWNER/NAME, directory], ...].
+    def checkouts
+      rows(Dir.pwd, "--status", "--json").map { |r| [r["repo"].to_s[%r{\Agithub\.com/([^/]+/[^/]+)\z}, 1], r["root"]] }.select(&:all?)
+    end
+  end
+
+  # Where each repo was last found, so that a PR can be linked from any directory. Only
+  # a hint: a directory counts once its remotes say that it still holds the repo.
+  class Checkouts
+    def initialize(rq)
+      @rq = rq
+    end
+
+    def path
+      File.join(File.dirname(Log.path), "checkouts.json")
+    end
+
+    # [OWNER/NAME, its checkout's Git, its remotes] for a repo as written in a PR, or nil.
+    def find(named)
+      known = load
+      gone = known.reject { |repo, dir| !same_name?(repo, named) || holds(dir, repo) }
+      save(known.reject { |repo, _| gone.key?(repo) }) if gone.any?
+      found = ((known.to_a - gone.to_a) + @rq.checkouts).select { |repo, _| same_name?(repo, named) }.uniq(&:last).map { |_, dir| holds(dir, named) }.compact
+      repos = found.map { |repo, *| repo.downcase }.uniq
+      raise UsageError, "#{named} could be #{repos.sort.join(" or ")}: name the owner" if repos.size > 1
+
+      found.first
+    end
+
+    # The main worktree, since linked ones come and go. One that is still there is kept:
+    # any clone will do, and a throwaway must not displace it.
+    def remember(repo, git)
+      known = load
+      return if File.directory?(known[repo.downcase].to_s)
+
+      save(known.merge(repo.downcase => git.worktrees.keys.first || git.dir))
+    end
+
+    private
+
+    # A fork goes by another owner, so the name finds it and the remotes decide.
+    def same_name?(repo, named)
+      repo.split("/").last.casecmp?(named.split("/").last)
+    end
+
+    def holds(dir, named)
+      top = File.directory?(dir) && Git.new(dir).toplevel or return
+      git = Git.new(top)
+      remotes = CLI.github_remotes(git)
+      repo = CLI.pr_repo(named, remotes, false)
+      repo && [repo, git, remotes]
+    end
+
+    def load
+      known = JSON.parse(File.read(path))
+      known.is_a?(Hash) ? known.select { |_, dir| dir.is_a?(String) } : {}
+    rescue SystemCallError, JSON::ParserError
+      {}
+    end
+
+    def save(known)
+      FileUtils.mkdir_p(File.dirname(path))
+      tmp = "#{path}.#{Process.pid}"
+      File.write(tmp, JSON.pretty_generate(known.sort.to_h) + "\n")
+      File.rename(tmp, path)
+    rescue SystemCallError
+      nil # it is learned again next time
     end
   end
 
@@ -801,19 +975,26 @@ module PrLinks
         cached = read(path) unless refresh
         return cached.merge("cached" => true) if cached
 
-        started = Log.clock
-        begin
-          built = build(spec)
-        rescue FetchError => e
-          Log.write("index", "gem" => spec.name, "version" => spec.version, "error" => e.message)
-          raise
-        end
-        write(path, JSON.generate(built))
-        Log.write("index", "gem" => spec.name, "version" => spec.version, "cops" => built["cops"].size, "seconds" => (Log.clock - started).round(1))
-        built.merge("cached" => false)
+        Steps.time("cop index") { create(spec, path, refresh) }.merge("cached" => false)
       end
 
       private
+
+      # Logged at both ends, so a build that is slow, or was killed, shows.
+      def create(spec, path, refresh)
+        started = Log.clock
+        entry = { "gem" => spec.name, "version" => spec.version, "revision" => spec.revision, "refresh" => refresh || nil }.compact
+        Log.write("index", entry.merge("state" => "building"))
+        built = build(spec)
+        write(path, JSON.generate(built))
+        cops = built["cops"]
+        Log.write("index", entry.merge("state" => "built", "cops" => cops.size, "with_docs" => cops.count { |_, c| c["docs"] },
+                                       "seconds" => (Log.clock - started).round(1)))
+        built
+      rescue FetchError, TimedOut => e
+        Log.write("index", entry.merge("state" => "failed", "error" => e.message, "seconds" => (Log.clock - started).round(1)))
+        raise
+      end
 
       def read(path)
         v = JSON.parse(File.read(path))
@@ -833,7 +1014,7 @@ module PrLinks
         path = File.join(@dir, "#{name}.latest")
         return File.read(path) if !refresh && File.file?(path) && Time.now - File.mtime(path) < LATEST_TTL
 
-        version = JSON.parse(get!("#{RUBYGEMS}/api/v1/versions/#{name}/latest.json"))["version"]
+        version = JSON.parse(Steps.time("cop index") { get!("#{RUBYGEMS}/api/v1/versions/#{name}/latest.json") })["version"]
         raise FetchError, "rubygems.org has no #{name}" if version.nil? || version == "unknown"
 
         write(path, version)
@@ -927,17 +1108,18 @@ module PrLinks
 
       # The body, or nil on a 404.
       def http_get(url)
-        URI.parse(url).open("rb", open_timeout: 10, read_timeout: 30, &:read)
+        Timeout.timeout(Steps.left) { URI.parse(url).open("rb", open_timeout: 10, read_timeout: 30, &:read) }
       rescue OpenURI::HTTPError => e
         return if e.io.status.first == "404"
 
         raise FetchError, "#{url}: #{e.message}"
       rescue SystemCallError, SocketError, Timeout::Error, OpenSSL::SSL::SSLError, EOFError => e
+        Steps.check!
         raise FetchError, "#{url}: #{e.message}"
       end
 
       def ls_remote(repo)
-        out, err, st = Open3.capture3(GIT_ENV.merge("GIT_TERMINAL_PROMPT" => "0"), "git", "ls-remote", "--tags", "https://github.com/#{repo}.git")
+        out, err, st = Steps.capture(GIT_ENV.merge("GIT_TERMINAL_PROMPT" => "0"), "git", "ls-remote", "--tags", "https://github.com/#{repo}.git")
         raise FetchError, "tags of #{repo}: #{err.strip}" unless st.success?
 
         out.scan(%r{refs/tags/(\S+)$}).flatten
@@ -963,6 +1145,8 @@ module PrLinks
       @changed = git.changed(base, head)
       @memo = {}
       @warnings = []
+      @snapshots = {}
+      @borrowed = {}
     end
 
     def sha(side)
@@ -986,39 +1170,75 @@ module PrLinks
       snapshot_at(sha(side))
     end
 
-    SNAPSHOT_DAYS = 14
-    CLONE_DAYS = 60
+    SNAPSHOT_DAYS = 2
+    SNAPSHOTS = 6 # per repo: a few PRs' base and head
 
-    # Snapshots are whole checkouts, one per sha, so unused ones go. Cop indexes are small and stay.
+    # Snapshots are whole checkouts, one per sha, and quick to make again, so few are
+    # kept. Cop indexes are small and stay.
     def self.prune(cache)
-      { "clones/*" => CLONE_DAYS, "*__*/*" => SNAPSHOT_DAYS }.each do |glob, days|
-        Dir.glob(File.join(cache, glob)).each do |dir|
-          FileUtils.rm_rf(dir) if Time.now - File.mtime(dir) > days * 86_400
-        rescue Errno::ENOENT
-          nil # another run pruned it
-        end
+      Dir.glob(File.join(cache, "*__*")).each do |repo|
+        dirs = last_used(File.join(repo, "*"))
+        old = dirs.select { |_, used| Time.now - used > SNAPSHOT_DAYS * 86_400 }
+        (dirs.drop(SNAPSHOTS) | old).each { |dir, _| FileUtils.rm_rf(dir) }
       end
     end
 
-    # A shared clone checked out at the sha, so trekr and rq answer for that commit
-    # without touching the user's checkout.
+    # [[dir, time], ...], latest first.
+    def self.last_used(glob)
+      Dir.glob(glob).map do |dir|
+        [dir, File.mtime(dir)]
+      rescue Errno::ENOENT
+        nil # another run pruned it
+      end.compact.sort_by(&:last).reverse
+    end
+
+    # A directory holding exactly the commit, since trekr and rq answer for files on
+    # disk: a worktree of the repo that is already there, else a shared clone.
     def snapshot_at(s)
-      @snapshots ||= {}
       @snapshots[s] ||= begin
-        dir = File.join(@cache, @base_repo.sub("/", "__"), s)
-        unless File.directory?(File.join(dir, ".git"))
-          FileUtils.mkdir_p(File.dirname(dir))
-          tmp = "#{dir}.tmp#{Process.pid}"
-          system(GIT_ENV, "git", "clone", "-q", "--shared", "--no-checkout", @git.dir, tmp, exception: true)
-          system(GIT_ENV, "git", "-C", tmp, "checkout", "-q", "--detach", s, exception: true)
-          File.rename(tmp, dir)
+        dir = worktree_at(s) || begin
+          own = File.join(@cache, @base_repo.sub("/", "__"), s)
+          unless File.directory?(File.join(own, ".git"))
+            FileUtils.mkdir_p(File.dirname(own))
+            Steps.time("snapshot") { checkout(s, own) }
+          end
+          FileUtils.touch(own) # prune keeps what is in use
+          own
         end
-        FileUtils.touch(dir) # prune keeps what is in use
         dir = File.realpath(dir) # trekr and rq report roots resolved (/var -> /private/var)
         # A query on a cold checkout can answer while its first index is still running.
         @trekr.index(dir) if ruby_repo? && @trekr.ok?
         dir
       end
+    end
+
+    def worktree_at(sha)
+      return if @own_only
+
+      @worktrees ||= @git.worktrees
+      dir = @worktrees.select { |_, at| at == sha }.keys.find { |d| pristine?(d, sha) }
+      @borrowed[dir] = sha if dir
+      dir
+    end
+
+    # Nothing edited, untracked or left out, and no submodule's files for the tools to index.
+    def pristine?(dir, sha)
+      git = Git.new(dir)
+      git.rev("HEAD") == sha &&
+        git.run("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all") == "" &&
+        git.run("config", "--get", "core.sparseCheckout")&.strip != "true" &&
+        @git.tree(sha).none? { |path, type| type == "commit" && File.exist?(File.join(dir, path, ".git")) }
+    end
+
+    def checkout(sha, dir)
+      tmp = "#{dir}.tmp#{Process.pid}"
+      [["clone", "-q", "--shared", "--no-checkout", @git.dir, tmp], ["-C", tmp, "checkout", "-q", "--detach", sha]].each do |args|
+        _, err, st = Steps.capture(GIT_ENV, "git", *args)
+        raise UsageError, "cannot check out #{sha[0, 7]}: #{err.strip}" unless st.success?
+      end
+      File.rename(tmp, dir)
+    ensure
+      FileUtils.rm_rf(tmp)
     end
 
     def other_code?
@@ -1040,6 +1260,16 @@ module PrLinks
     BARE_PATH = %r{(?<![[:alnum:]_/.`\[\-@:\#])((?:[[:alnum:]_.\-]+/)*[[:alnum:]_\-]+\.[A-Za-z0-9]+|(?:[[:alnum:]_.\-]+/)+[[:alnum:]_\-]+)(?![[:alnum:]_/`\]\-]|\.[[:alnum:]])}.freeze
 
     def analyze(body)
+      refs = find_refs(body)
+      return refs if @borrowed.all? { |dir, sha| pristine?(dir, sha) }
+
+      # A worktree changed while it was being read: answer again from snapshots.
+      @own_only = true
+      [@snapshots, @borrowed, @memo, @warnings].each(&:clear)
+      find_refs(body)
+    end
+
+    def find_refs(body)
       @body = body
       Markdown.scan(body).flat_map do |site|
         case site.kind
@@ -1260,15 +1490,20 @@ module PrLinks
 
     def resolve_constant(name)
       segs = name.split("::")
-      trekr = head_then_base { |side| ruby_constant(name, side) } if ruby_repo? && @trekr.ok?
-      rq = rq_resolve(name, segs.last, segs[0..-2]) if other_code? && @rq.ok?
-      combine(name, trekr, rq)
+      head_then_base do |side|
+        trekr = ruby_constant(name, side) if ruby_repo? && @trekr.ok?
+        rq = rq_resolve(name, segs.last, segs[0..-2], side) if other_code? && @rq.ok?
+        combine(name, trekr, rq)
+      end
     end
 
     def resolve_qualified(owner, sep, name)
-      trekr = head_then_base { |side| ruby_method(owner, sep, name, side) } if ruby_repo? && @trekr.ok? && sep != "::"
-      rq = rq_resolve("#{owner}#{sep}#{name}", name, owner.split(/::|\./)) if other_code? && @rq.ok?
-      combine("#{owner}#{sep}#{name}", trekr, rq)
+      ref = "#{owner}#{sep}#{name}"
+      head_then_base do |side|
+        trekr = ruby_method(owner, sep, name, side) if ruby_repo? && @trekr.ok? && sep != "::"
+        rq = rq_resolve(ref, name, owner.split(/::|\./), side) if other_code? && @rq.ok?
+        combine(ref, trekr, rq)
+      end
     end
 
     # trekr answers for the Ruby, rq for the rest: a name both find is ambiguous,
@@ -1282,16 +1517,19 @@ module PrLinks
 
         return ambiguous("#{msg}; this answer may be incomplete", found.flat_map(&:candidates))
       end
-      return trekr || rq || unresolved("no definition of #{ref}") if found.empty?
+      if found.empty?
+        return [rq, trekr].compact.find { |o| o.cause == "warming" } || trekr || rq || unresolved("no definition of #{ref}")
+      end
       return found.first if found.size == 1 || found.map { |o| o.chosen&.url }.uniq.size == 1 && found.first.chosen
 
       ambiguous("#{ref} is defined in Ruby and in another language", found.flat_map(&:candidates))
     end
 
-    # Head first; base only for code the PR removed. Keeps head's reason on a miss.
+    # Head first; base only for code the PR removed, so never while head is still being
+    # indexed. Keeps head's reason on a miss.
     def head_then_base
       head = yield(:head)
-      return head unless head.status == "unresolved"
+      return head if head.status != "unresolved" || head.cause == "warming"
 
       base = yield(:base)
       base.status == "unresolved" ? head : base
@@ -1387,6 +1625,8 @@ module PrLinks
     # `#name`/`.name`, or a spelling no English word has (an underscore, a
     # `?!=` suffix, an inner capital). A plain word is prose as often as code.
     def resolve_bare_ref(name, marked)
+      return left("an argument or assignment, not a name") if name.end_with?("=") && !ruby_repo?
+
       o = resolve_bare(name)
       return o if marked || name.match?(/_|[?!=]\z|[a-z][A-Z]/)
 
@@ -1504,33 +1744,30 @@ module PrLinks
     # rq: every language. Exact name, in the scope the ref names (see scope_ok?).
     # A lowercase owner is a module path: when the qualified query finds nothing
     # there, look up the bare name and keep the free functions in that module.
-    def rq_resolve(query, name, owner_segs)
-      %i[head base].each do |side|
-        dir = snapshot(side)
-        found, warm = @rq.query(dir, query)
+    def rq_resolve(query, name, owner_segs, side)
+      dir = snapshot(side)
+      found, warm = @rq.query(dir, query)
+      rows = rq_matches(found, dir, name, owner_segs)
+      if rows.empty? && owner_segs.any? && owner_segs.all? { |o| o.match?(/\A[a-z_]/) }
+        found, warm2 = @rq.query(dir, name)
+        warm ||= warm2
         rows = rq_matches(found, dir, name, owner_segs)
-        if rows.empty? && owner_segs.any? && owner_segs.all? { |o| o.match?(/\A[a-z_]/) }
-          found, warm2 = @rq.query(dir, name)
-          warm ||= warm2
-          rows = rq_matches(found, dir, name, owner_segs)
-        end
-        cands = rows.flat_map { |r| rq_cands(side, r) }
-        if warm
-          return unresolved("rq's index of #{short(side)} is still warming; rerun", cause: "warming") if rows.empty?
-
-          return ambiguous("rq's index of #{short(side)} is still warming, so this answer may be incomplete; rerun", cands)
-        end
-        next if rows.empty?
-        return ambiguous("rq: #{query} matches #{rows.size} definitions", cands) if rows.size > 1
-
-        r = rows.first
-        if r["declarations"].to_i > 1 || Array(r["also_in"]).any?
-          return ambiguous("rq: #{query} is declared #{[r["declarations"].to_i, cands.size].max} times (trait impls, overloads)", cands)
-        end
-
-        return place(side, r["file"], r["line"], name: name, tool: "rq", owner: r["parent"])
       end
-      nil
+      cands = rows.flat_map { |r| rq_cands(side, r) }
+      if warm
+        return unresolved("rq's index of #{short(side)} is still warming; rerun", cause: "warming") if rows.empty?
+
+        return ambiguous("rq's index of #{short(side)} is still warming, so this answer may be incomplete; rerun", cands)
+      end
+      return if rows.empty?
+      return ambiguous("rq: #{query} matches #{rows.size} definitions", cands) if rows.size > 1
+
+      r = rows.first
+      if r["declarations"].to_i > 1 || Array(r["also_in"]).any?
+        return ambiguous("rq: #{query} is declared #{[r["declarations"].to_i, cands.size].max} times (trait impls, overloads)", cands)
+      end
+
+      place(side, r["file"], r["line"], name: name, tool: "rq", owner: r["parent"])
     end
 
     def rq_matches(rows, dir, name, owner_segs)
@@ -1748,6 +1985,11 @@ module PrLinks
         return existing("existing_ok", "#{frag} at #{rev} is in #{cited}")
       end
 
+      # rq lists no variables.
+      if defs.empty? && owner.empty? && (first..hi).any? { |l| src[l - 1].match?(/\A\s*(?:[\w()]+\s+)*#{Regexp.escape(name)}\s*(?::(?!:)|=(?![=~>]))/) }
+        return existing("existing_ok", "#{name} is assigned or declared on the line at #{rev}")
+      end
+
       cands = defs.map { |f, _| link_cand(site.url, repo, full, path, f, src, tool_for(path)) }
       if defs.size == 1 && !last
         fixed = cands.first
@@ -1950,6 +2192,7 @@ module PrLinks
     # gh prints the PR it touched on a line of its own.
     PR_URL = %r{^https://github\.com/([\w.-]+/[\w.-]+)/pull/\d+$}.freeze
     LIMIT = 4000
+    TIMEOUT = 300 # seconds per PR: a huge repo ends with a logged error, not a run nobody is waiting for
 
     module_function
 
@@ -1980,7 +2223,8 @@ module PrLinks
       end
       report = StringIO.new
       note = {}
-      code = CLI.main([url, *("--apply" if mode == "on")], stdin: StringIO.new, stdout: StringIO.new, stderr: report, via: "hook", note: note)
+      code = CLI.main([url, *("--apply" if mode == "on"), "--timeout", TIMEOUT.to_s], stdin: StringIO.new, stdout: StringIO.new, stderr: report, via: "hook", note: note)
+      return outside(url, mode) if note["outside"]
       return "pr_links could not link #{url}: #{report.string.strip}" if code == 2
 
       review = to_review(report.string)
@@ -1993,9 +2237,15 @@ module PrLinks
       ].compact.join("\n\n").yield_self { |s| s unless s.empty? }
     end
 
+    def outside(url, mode)
+      "pr_links did not look at #{url}: it reads the code from a checkout of #{url[PR_URL, 1]}; #{Dir.pwd} is not one, and it knows of no other. " \
+        "If there is one on this machine, run `pr_links #{url}#{" --apply" if mode == "on"} -C DIR` with its path, which it will remember. " \
+        "If not, do not clone one for this; tell the user the references were not linked."
+    end
+
     # The report without what needs no decision: links made, refs left alone.
     def to_review(report)
-      report.split(/^(?=\S)/).reject { |s| s.match?(/\A(?:linked:|left alone|existing links verified|base |head |applied to )/) }.join.strip
+      report.split(/^(?=\S)/).reject { |s| s.match?(/\A(?:linked:|left alone|existing links verified|base |head |reading the code in |applied to )/) }.join.strip
     end
 
     def say(stdout, context)
@@ -2024,19 +2274,21 @@ module PrLinks
       commit sha.
 
       Source (one of):
-        PR                an open PR: its URL, OWNER/REPO#N, REPO#N, or N
+        PR                an open PR: its URL (https:// optional), OWNER/REPO#N, REPO#N, or N
         --body FILE       a draft body, linked against the local checkout
         --pr-json FILE    a saved `gh pr view --json body,baseRefOid,headRefOid,headRepository`
         -                 stdin, the default when piped: a PR as above, else a draft body
 
-      A PR can be linked from any directory. The current checkout serves when one
-      of its remotes is the PR's repo; otherwise the repo is cloned into the cache.
-      REPO#N takes its owner from the current checkout's remotes, else from your
-      GitHub login.
+      Run it from a checkout of the PR's repo, on any branch, or name one with -C: it
+      reads the code there, and never clones. One of the checkout's remotes must be the
+      PR's repo; REPO#N and N take the owner from them. Elsewhere, it uses the checkout
+      it last saw the repo in, or one rq has indexed, and says which; it may fetch the
+      PR's commits into it, but leaves its branches and files alone.
 
       Options:
         --apply           save the links: edit the PR's description, or FILE (--body)
-        -C DIR            the local clone (any directory in it); default: the current directory
+        -C DIR            the checkout (any directory in it); default: the current directory,
+                          then a known checkout of the PR's repo
         --repo REPO       the base repo as OWNER/NAME, for a bare N, --body or --pr-json;
                           default: from the checkout's remotes
         --base REV        (--body) the base: any rev, e.g. origin/main, v1.2, HEAD~3;
@@ -2047,6 +2299,10 @@ module PrLinks
         --explain         the text report shows every ref: shape, candidates, evidence
         --allow-unpushed  let --apply save links to a head commit no remote has
         --refresh         (cops) rebuild indexes that are already cached
+        --timeout SECONDS give up after this long (exit 2) and stop what is running; default:
+                          no limit. Nothing is applied, except that an edit already on its
+                          way to GitHub may land. Snapshots and indexes finished by then
+                          are kept, so a rerun gets further.
         -n N              (log) how many entries; default 20
         -h, --help        this help
 
@@ -2062,11 +2318,14 @@ module PrLinks
 
       Auto: in Claude Code, a hook runs this after `gh pr create` and after a
       `gh pr edit` that sets the body. `on` links the PR, `report` (the default) only
-      tells Claude what could be linked, `off` does nothing. Set it for everything,
+      tells Claude what could be linked, `off` does nothing. It gives up on a PR after
+      5 minutes. Set it for everything,
       or for one owner or repo, which then wins. `pr_links auto` shows the settings.
 
-      Log: each run, hook decision and index build is logged, without the body, to
-      ~/.local/state/pr_links/log.jsonl, kept under about 2 MB.
+      Log: each run, hook decision and cop index build is logged, without the body, to
+      ~/.local/state/pr_links/log.jsonl, kept under about 2 MB. A run shows its
+      seconds by step, slowest first; `other` is pr_links itself. An index build is
+      logged when it starts (building) and when it ends (built or failed).
 
       Output: the body, with links applied, on stdout (nothing with --apply); the
       report on stderr. With --json/--ndjson, the refs on stdout instead.
@@ -2090,14 +2349,17 @@ module PrLinks
         pr_links acme/widget#42 --ndjson
         pr_links --body pr.md --base origin/release --json
         pr_links -C ~/code/widget --body pr.md --base HEAD~1 --explain
+        pr_links widget#42 --apply --timeout 60
         pr_links cops rubocop-rails@2.23.0 rubocop
         pr_links cops ~/code/widget ~/code/gadget
         pr_links auto on acme
         pr_links log -n 50 --json
 
-      Env: PR_LINKS_TREKR, PR_LINKS_RQ (the binaries), PR_LINKS_CACHE (clones,
-      snapshots and cop indexes; default ~/.cache/pr_links; unused clones and
-      snapshots are deleted), PR_LINKS_DEBUG=1 (a trace on an internal error),
+      Known checkouts: ~/.local/state/pr_links/checkouts.json, learned from each run on a PR.
+
+      Env: PR_LINKS_TREKR, PR_LINKS_RQ (the binaries), PR_LINKS_CACHE (cop indexes,
+      and snapshots of commits no worktree has checked out, the last 6 per repo for 2
+      days; default ~/.cache/pr_links), PR_LINKS_DEBUG=1 (a trace on an internal error),
       XDG_CONFIG_HOME, XDG_STATE_HOME.
     HELP
 
@@ -2115,6 +2377,7 @@ module PrLinks
         o.on("--apply") { opts[:apply] = true }
         o.on("--allow-unpushed") { opts[:allow_unpushed] = true }
         o.on("--refresh") { opts[:refresh] = true }
+        o.on("--timeout SECONDS", Float) { |v| opts[:timeout] = v }
         o.on("-n N", Integer) { |v| opts[:count] = v }
         o.on("-j", "--json") { opts[:format] = :json }
         o.on("-J", "--ndjson") { opts[:format] = :ndjson }
@@ -2122,6 +2385,10 @@ module PrLinks
         o.on("-h", "--help") { opts[:help] = true }
       end
       args = parser.parse(argv)
+      if opts[:timeout]
+        raise UsageError, "--timeout takes a number of seconds above 0" unless opts[:timeout].positive?
+        raise UsageError, "--timeout does not go with `pr_links #{args.first}`" if (COMMANDS - ["cops"]).include?(args.first)
+      end
       if COMMANDS.include?(args.first)
         opts[args.first.to_sym] = args.drop(1)
         return opts
@@ -2138,7 +2405,7 @@ module PrLinks
       opts
     end
 
-    PR_REF = %r{\A(?:https://github\.com/(?<url_repo>[\w.-]+/[\w.-]+)/pull/(?<url_n>\d+)(?:[/?#]\S*)?
+    PR_REF = %r{\A(?:(?:https?://)?(?:www\.)?github\.com/(?<url_repo>[\w.-]+/[\w.-]+)/pull/(?<url_n>\d+)(?:[/?#]\S*)?
                   |(?<repo>(?:[\w.-]+/)?[\w.-]+)?\#(?<n>\d+)
                   |(?<bare>\d+))\z}x.freeze
 
@@ -2149,12 +2416,13 @@ module PrLinks
     end
 
     def gh(*args, stdin: "")
-      out, err, st = Open3.capture3("gh", *args, stdin_data: stdin)
-      raise UsageError, "gh #{args.first(2).join(" ")}: #{err.strip}" unless st.success?
+      command = "gh #{args.first(2).join(" ")}"
+      out, err, st = Steps.time(command) { Steps.capture({}, "gh", *args, stdin_data: stdin) }
+      raise UsageError, "#{command}: #{err.strip}" unless st.success?
 
       out.force_encoding(Encoding::UTF_8)
     rescue SystemCallError => e
-      raise UsageError, "gh #{args.first(2).join(" ")}: #{e.message}"
+      raise UsageError, "#{command}: #{e.message}"
     end
 
     def gh_pr(repo, number, fields)
@@ -2168,32 +2436,20 @@ module PrLinks
       git.run("remote").to_s.split("\n").map { |r| [r, remote_repo(git, r)] }.select(&:last).to_h
     end
 
-    # A fork's PRs live in the repo it was forked from, which `upstream` names by convention.
-    def pr_repo(named, remotes)
-      return named if named&.include?("/")
+    # The PR's repo, OWNER/NAME: as written, or the remote of that name. A fork's PRs
+    # live in the repo it was forked from, which `upstream` names by convention.
+    # nil when the checkout is of some other repo, unless -C vouches for it.
+    def pr_repo(named, remotes, trusted)
+      known = [remotes["upstream"], remotes["origin"], *remotes.values].compact
+      return known.first unless named
+      return known.find { |r| r.split("/").last.casecmp?(named) } unless named.include?("/")
 
-      default = remotes["upstream"] || remotes["origin"]
-      if named
-        ordered = [default, *remotes.values].compact
-        return ordered.find { |r| r.split("/").last.casecmp?(named) } || "#{gh("api", "user", "--jq", ".login").strip}/#{named}"
-      end
-      default or raise UsageError, "which repo? no GitHub remote here; write OWNER/REPO#N"
+      named if trusted || known.any? { |r| r.casecmp?(named) }
     end
 
-    # The checkout a PR is linked from: the current one when it is a clone of the
-    # PR's repo (or -C says to use it), else a clone of our own.
-    def pr_checkout(git, repo, remotes, trusted, cache)
-      return git if git && (trusted || remotes.values.any? { |r| r.casecmp?(repo) })
-
-      dir = File.join(cache, "clones", repo.downcase.sub("/", "__"))
-      unless File.directory?(dir)
-        FileUtils.mkdir_p(File.dirname(dir))
-        tmp = "#{dir}.tmp#{Process.pid}"
-        gh("repo", "clone", repo, tmp, "--", "-q", "--no-checkout")
-        File.rename(tmp, dir)
-      end
-      FileUtils.touch(dir)
-      Git.new(dir)
+    def elsewhere(named, dir, remotes)
+      here = remotes.any? ? "#{dir} is a checkout of #{remotes["origin"] || remotes.values.first}" : "#{dir} is not a checkout of a GitHub repo"
+      "run this from a checkout of #{named || "the PR's repo"}, or point to one with `-C DIR`, once (#{here})"
     end
 
     # The commit, fetched from the PR's repo when the clone lacks it. Leaves the
@@ -2244,7 +2500,7 @@ module PrLinks
 
     # `note` collects what the log says about the run.
     def main(argv, stdin: $stdin, stdout: $stdout, stderr: $stderr, via: "cli", note: {})
-      started = Log.clock
+      Steps.start
       code = run(argv, note, stdin: stdin, stdout: stdout, stderr: stderr)
     rescue UsageError, OptionParser::ParseError, JSON::ParserError => e
       note["error"] = e.message
@@ -2258,7 +2514,7 @@ module PrLinks
       code = 2
     ensure
       unless note["unlogged"]
-        Log.write("run", { "via" => via, "args" => argv, "exit" => code, "seconds" => (Log.clock - started).round(1) }.merge(note))
+        Log.write("run", { "via" => via, "args" => argv, "exit" => code, "seconds" => Steps.elapsed, "steps" => Steps.spent }.merge(note))
       end
     end
 
@@ -2286,10 +2542,12 @@ module PrLinks
     end
 
     def log_line(r)
-      what = r["pr"] || (r["gem"] && [r["gem"], r["version"]].compact.join(" ")) || Array(r["args"]).join(" ")
+      what = r["pr"] || (r["gem"] && [r["gem"], r["revision"]&.slice(0, 7) || r["version"]].compact.join(" ")) || Array(r["args"]).join(" ")
       counts = r["counts"] && "#{r["counts"]["linked"]} linked, #{Array(r["review"]).size} to review"
-      facts = [("applied" if r["applied"]), counts, ("#{r["cops"]} cops" if r["cops"]), r["skipped"]&.prepend("skipped: "),
-               r["error"]&.prepend("error: "), ("#{r["seconds"]}s" if r["seconds"])].compact.join(", ")
+      steps = r["steps"]&.map { |k, v| "#{k} #{v}" }&.join(", ")
+      state = r["state"] && "#{"re" if r["refresh"] && r["state"] != "failed"}#{r["state"]}"
+      facts = [("applied" if r["applied"]), ("in #{r["checkout"]}" if r["checkout"]), counts, state, ("#{r["cops"]} cops" if r["cops"]), ("#{r["with_docs"]} with docs" if r["with_docs"]), r["skipped"]&.prepend("skipped: "),
+               r["error"]&.prepend("error: "), ("#{r["seconds"]}s#{" (#{steps})" unless steps.to_s.empty?}" if r["seconds"])].compact.join(", ")
       "#{Time.parse(r["at"]).localtime.strftime("%Y-%m-%d %H:%M:%S %Z")}  #{(r["via"] || r["event"]).ljust(5)}  #{what}#{": " unless what.empty?}#{facts}"
     end
 
@@ -2300,6 +2558,7 @@ module PrLinks
         stdout.write(HELP)
         return 0
       end
+      Steps.limit(opts[:timeout])
       note["unlogged"] = true if opts[:log] || opts[:auto] || opts[:hook] # the hook logs the runs it makes
       Hook.run(stdin, stdout) if opts[:hook]
       auto(opts[:auto], opts, stdout) if opts[:auto]
@@ -2328,17 +2587,28 @@ module PrLinks
       raise UsageError, "no directory #{dir}" unless File.directory?(dir)
 
       top = Git.new(dir).toplevel
-      raise UsageError, "#{dir} is not in a git checkout" unless top || (opts[:pr] && !opts[:dir])
+      raise UsageError, "#{dir} is not in a git checkout" unless top || opts[:pr]
 
       git = Git.new(top) if top
       remotes = github_remotes(git)
       if opts[:pr]
         named, number = opts[:pr]
-        base_repo = pr_repo(named || opts[:repo], remotes)
+        named ||= opts[:repo]
+        rq = Rq.new(ENV.fetch("PR_LINKS_RQ", "rq"))
+        checkouts = Checkouts.new(rq)
+        base_repo = pr_repo(named, remotes, top && opts[:dir])
+        if base_repo.nil? && named && !opts[:dir] && (found = checkouts.find(named))
+          base_repo, git, remotes = found
+          note["checkout"] = git.dir
+          stderr.puts "reading the code in #{git.dir}"
+        end
+        unless base_repo
+          note["outside"] = true
+          raise UsageError, elsewhere(named, dir, remotes)
+        end
+        checkouts.remember(base_repo, git) if remotes.values.any? { |r| r.casecmp?(base_repo) }
         note["pr"] = "https://github.com/#{base_repo}/pull/#{number}"
         meta = gh_pr(base_repo, number, "body,baseRefName,headRefName,headRepository,headRepositoryOwner,baseRefOid,headRefOid")
-        git = pr_checkout(git, base_repo, remotes, opts[:dir], cache)
-        remotes = github_remotes(git)
       else
         base_repo = opts[:repo] || remotes["origin"]
         raise UsageError, "no --repo, and origin is not a GitHub remote" unless base_repo
@@ -2380,10 +2650,14 @@ module PrLinks
       linker = Linker.new(
         git: git, base_repo: base_repo, head_repo: head_repo, base: base, head: head,
         trekr: Trekr.new(ENV.fetch("PR_LINKS_TREKR", "trekr")),
-        rq: Rq.new(ENV.fetch("PR_LINKS_RQ", "rq")),
+        rq: rq || Rq.new(ENV.fetch("PR_LINKS_RQ", "rq")),
         cache: cache, cops: Cops::Store.new(File.join(cache, "cops"))
       )
-      refs = linker.analyze(body)
+      begin
+        refs = linker.analyze(body)
+      ensure
+        Linker.prune(cache) # a run that timed out leaves snapshots too
+      end
       out = bom + linker.rewrite(body, refs)
 
       # A PR's shas come from GitHub, so they are pushed by definition.
@@ -2398,7 +2672,6 @@ module PrLinks
       note["counts"] = refs.group_by(&:status).map { |s, rs| [s, rs.size] }.to_h.tap { |h| h["linked"] ||= 0 }
       note["review"] = refs.select { |r| REVIEW.include?(r.status) }.map { |r| [r.query, r.status, r.reason] }.uniq.first(50)
       note["warnings"] = warnings if warnings.any?
-      Linker.prune(cache)
       summary = Report.summary(refs, missing, warnings, code)
 
       case opts[:format]

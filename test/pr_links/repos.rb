@@ -157,6 +157,17 @@ module Repos
     end
   end
 
+  # Python only.
+  def press
+    build("press") do |d|
+      git(d, "remote", "add", "origin", "git@github.com:acme/press.git")
+      write(d, { "press.py" => "def ink(color):\n    return color\n\n\nif True:\n    roller: int\nelse:\n    roller = 1\n\nink(roller)\n" })
+      base = commit(d, "base")
+      git(d, "update-ref", "refs/remotes/origin/main", base)
+      git(d, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    end
+  end
+
   # A depth-1 clone of widget's feature branch: no base to compare against.
   def shallow
     src = widget

@@ -42,6 +42,12 @@ class PrLinksFixesTest < Minitest::Test
     assert_match(/`Thing#go`: rq: Thing#go is declared 2 times.*\n.*src.rs#L4.*\n.*src.rs#L5/, err)
   end
 
+  def test_python_variables_and_keyword_arguments
+    url = "https://github.com/acme/press/blob/#{Repos.git(Repos.press, "rev-parse", "main")}/press.py"
+    doc = json("[`roller`](#{url}#L6) [`roller`](#{url}#L8) [`roller`](#{url}#L10) `color=`\n", dir: Repos.press)
+    assert_equal %w[existing_ok existing_ok existing_wrong left_alone], doc["refs"].map { |r| r["status"] }
+  end
+
   def test_plain_word_is_reported_not_linked
     doc = json("the `price` column, `price()`, `#price`, `fresh_start`\n")
     word = ref(doc, "`price`")
