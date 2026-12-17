@@ -157,7 +157,7 @@ module PrLinks
       return if !@scan || state["scanned"][@repo]
 
       @scan = false
-      prs = JSON.parse(CLI.gh("pr", "list", "-R", @repo, "--state", "merged", "--limit", MERGED.to_s, "--search", "browse in:body", "--json", "author,body"))
+      prs = JSON.parse(GitHub.gh("pr", "list", "-R", @repo, "--state", "merged", "--limit", MERGED.to_s, "--search", "browse in:body", "--json", "author,body"))
       found = prs.reject { |pr| pr.dig("author", "is_bot") }.map { |pr| self.class.urls(pr["body"].to_s) }
       self.class.learn(@repo, found.reduce({}) { |all, urls| all.merge(urls) { |_, a, b| a | b } }, scanned: true)
       @state = nil

@@ -42,8 +42,8 @@ module PrLinks
     def holds(dir, named)
       top = File.directory?(dir) && Git.new(dir).toplevel or return
       git = Git.new(top)
-      remotes = CLI.github_remotes(git)
-      repo = CLI.pr_repo(named, remotes, false)
+      remotes = GitHub.remotes(git)
+      repo = GitHub.pr_repo(named, remotes, false)
       repo && [repo, git, remotes]
     end
 

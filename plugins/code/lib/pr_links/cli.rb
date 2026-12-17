@@ -163,81 +163,14 @@ module PrLinks
       if args.first == "-"
         opts[:stdin] = true
       elsif args.any?
-        opts[:pr] = pr_ref(args.first) or raise UsageError, "#{args.first} is not a PR (a URL, OWNER/REPO#N, REPO#N or N); see --help"
+        opts[:pr] = GitHub.pr_ref(args.first) or raise UsageError, "#{args.first} is not a PR (a URL, OWNER/REPO#N, REPO#N or N); see --help"
       end
       opts
-    end
-
-    PR_REF = %r{\A(?:(?:https?://)?(?:www\.)?github\.com/(?<url_repo>[\w.-]+/[\w.-]+)/pull/(?<url_n>\d+)(?:[/?#]\S*)?
-                  |(?<repo>(?:[\w.-]+/)?[\w.-]+)?\#(?<n>\d+)
-                  |(?<bare>\d+))\z}x.freeze
-
-    # [repo as written (OWNER/NAME, NAME or nil), number], or nil when `s` names no PR.
-    def pr_ref(s)
-      m = s.strip.match(PR_REF) or return
-      [m[:url_repo] || m[:repo], (m[:url_n] || m[:n] || m[:bare]).to_i]
-    end
-
-    def gh(*args, stdin: "")
-      command = "gh #{args.first(2).join(" ")}"
-      out, err, st = Steps.time(command) { Steps.capture({}, "gh", *args, stdin_data: stdin) }
-      raise UsageError, "#{command}: #{err.strip}" unless st.success?
-
-      out.force_encoding(Encoding::UTF_8)
-    rescue SystemCallError => e
-      raise UsageError, "#{command}: #{e.message}"
-    end
-
-    def gh_pr(repo, number, fields)
-      JSON.parse(gh("pr", "view", number.to_s, "-R", repo, "--json", fields))
-    end
-
-    # {remote name => OWNER/NAME} of the checkout's GitHub remotes.
-    def github_remotes(git)
-      return {} unless git
-
-      git.run("remote").to_s.split("\n").map { |r| [r, remote_repo(git, r)] }.select(&:last).to_h
-    end
-
-    # The PR's repo, OWNER/NAME: as written, or the remote of that name. A fork's PRs
-    # live in the repo it was forked from, which `upstream` names by convention.
-    # nil when the checkout is of some other repo, unless -C vouches for it.
-    def pr_repo(named, remotes, trusted)
-      known = [remotes["upstream"], remotes["origin"], *remotes.values].compact
-      return known.first unless named
-      return known.find { |r| r.split("/").last.casecmp?(named) } unless named.include?("/")
-
-      named if trusted || known.any? { |r| r.casecmp?(named) }
     end
 
     def elsewhere(named, dir, remotes)
       here = remotes.any? ? "#{dir} is a checkout of #{remotes["origin"] || remotes.values.first}" : "#{dir} is not a checkout of a GitHub repo"
       "run this from a checkout of #{named || "the PR's repo"}, or point to one with `-C DIR`, once (#{here})"
-    end
-
-    # The commit, fetched from the PR's repo when the clone lacks it. Leaves the
-    # user's refs and FETCH_HEAD alone.
-    def pr_commit(git, remotes, repo, sha, refspec)
-      git.rev(sha) || begin
-        remote = remotes.key(remotes.values.find { |r| r.casecmp?(repo) }) || "origin"
-        git.run("fetch", "-q", "--no-write-fetch-head", remote, refspec)
-        git.rev(sha)
-      end or raise UsageError, "commit #{sha.to_s[0, 7]} is not in #{git.dir}, and fetching #{refspec} did not bring it"
-    end
-
-    def remote_repo(git, remote)
-      url = git.run("remote", "get-url", remote)&.strip or return
-      url[%r{github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?\z}, 1]
-    end
-
-    # The repo of a remote branch holding the head commit: the branch's upstream
-    # when it holds it, else the only remote that does, else origin.
-    def head_remote_repo(git, head)
-      remotes = git.run("branch", "-r", "--contains", head).to_s.lines
-                   .map { |l| l.strip.split("/").first }.reject { |r| r.include?("->") }.uniq
-      upstream = git.run("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")&.strip&.split("/")&.first
-      pick = remotes.include?(upstream) ? upstream : (remotes.size == 1 ? remotes.first : ("origin" if remotes.include?("origin")))
-      pick && remote_repo(git, pick)
     end
 
     def read_body(source, stdin)
@@ -369,7 +302,7 @@ module PrLinks
       end
       if opts[:stdin]
         text = read_body("-", stdin)
-        opts[:pr] = pr_ref(text)
+        opts[:pr] = GitHub.pr_ref(text)
         opts[:body] = "-" unless opts[:pr]
       end
       raise UsageError, "--apply takes a PR or --body FILE" if opts[:apply] && (opts[:pr_json] || opts[:body] == "-")
@@ -383,13 +316,13 @@ module PrLinks
       raise UsageError, "#{dir} is not in a git checkout" unless top || opts[:pr]
 
       git = Git.new(top) if top
-      remotes = github_remotes(git)
+      remotes = GitHub.remotes(git)
       if opts[:pr]
         named, number = opts[:pr]
         named ||= opts[:repo]
         rq = Rq.new(ENV.fetch("PR_LINKS_RQ", "rq"))
         checkouts = Checkouts.new(rq)
-        base_repo = pr_repo(named, remotes, top && opts[:dir])
+        base_repo = GitHub.pr_repo(named, remotes, top && opts[:dir])
         if base_repo.nil? && named && !opts[:dir] && (found = checkouts.find(named))
           base_repo, git, remotes = found
           note["checkout"] = git.dir
@@ -401,7 +334,7 @@ module PrLinks
         end
         checkouts.remember(base_repo, git) if remotes.values.any? { |r| r.casecmp?(base_repo) }
         note["pr"] = "https://github.com/#{base_repo}/pull/#{number}"
-        meta = gh_pr(base_repo, number, "body,baseRefName,headRefName,headRepository,headRepositoryOwner,baseRefOid,headRefOid")
+        meta = GitHub.pr(base_repo, number, "body,baseRefName,headRefName,headRepository,headRepositoryOwner,baseRefOid,headRefOid")
       else
         base_repo = opts[:repo] || remotes["origin"]
         raise UsageError, "no --repo, and origin is not a GitHub remote" unless base_repo
@@ -414,15 +347,15 @@ module PrLinks
         head = git.rev(head_from) or raise UsageError, "no commit #{head_from}.#{shallow_hint(git)}"
         base_ref = opts[:base] || git.run("symbolic-ref", "--short", "refs/remotes/origin/HEAD")&.strip || "main"
         base_tip = git.rev(base_ref) or raise UsageError, "no commit #{base_ref}; pass --base.#{shallow_hint(git)}"
-        head_repo = head_remote_repo(git, head) || base_repo
+        head_repo = GitHub.head_repo(git, head) || base_repo
         base_from = "merge-base of #{base_ref} and #{head_from}"
       else
         meta ||= JSON.parse(read_body(opts[:pr_json], stdin))
         body = meta["body"].to_s
         head, base_tip = meta.values_at("headRefOid", "baseRefOid")
         if opts[:pr]
-          head = pr_commit(git, remotes, base_repo, head, "refs/pull/#{number}/head")
-          base_tip = pr_commit(git, remotes, base_repo, base_tip, base_tip)
+          head = GitHub.pr_commit(git, remotes, base_repo, head, "refs/pull/#{number}/head")
+          base_tip = GitHub.pr_commit(git, remotes, base_repo, base_tip, base_tip)
         else
           head = git.rev(head) or raise UsageError, "head #{meta["headRefOid"].to_s[0, 7]} is not in #{git.dir}; fetch the PR branch first"
           base_tip = git.rev(base_tip) or raise UsageError, "base #{meta["baseRefOid"].to_s[0, 7]} is not in #{git.dir}; fetch first"
@@ -450,7 +383,7 @@ module PrLinks
       begin
         refs = linker.analyze(body)
       ensure
-        Linker.prune(cache) # a run that timed out leaves snapshots too
+        Snapshots.prune(cache) # a run that timed out leaves snapshots too
       end
       out = bom + linker.rewrite(body, refs)
       # Someone else's PR may name any site; one being applied to is the user's.
@@ -485,11 +418,11 @@ module PrLinks
           note["skipped"] = "head is on no remote"
           stderr.puts "not applied: head #{sides["head"]["short"]} is on no remote (push it, or --allow-unpushed)"
         elsif opts[:pr]
-          if Steps.elapsed > REREAD && gh_pr(base_repo, number, "body")["body"] != meta["body"]
+          if Steps.elapsed > REREAD && GitHub.pr(base_repo, number, "body")["body"] != meta["body"]
             raise UsageError, "the description of #{note["pr"]} changed while this ran, so nothing was applied; run it again"
           end
 
-          gh("pr", "edit", number.to_s, "-R", base_repo, "--body-file", "-", stdin: out)
+          GitHub.gh("pr", "edit", number.to_s, "-R", base_repo, "--body-file", "-", stdin: out)
           note["applied"] = true
           stderr.puts "applied to #{note["pr"]}"
         else

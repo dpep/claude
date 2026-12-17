@@ -15,7 +15,7 @@ class PrLinksPrTest < Minitest::Test
       "github.com/acme/widget/pull/7" => ["acme/widget", 7], "www.github.com/acme/widget/pull/7/files" => ["acme/widget", 7],
       "http://github.com/acme/widget/pull/7" => ["acme/widget", 7], "github.com/acme/widget" => nil, "notgithub.com/acme/widget/pull/7" => nil,
       "widget" => nil, "see #7" => nil, "#7\n\nmore" => nil, "https://github.com/acme/widget/issues/7" => nil
-    }.each { |s, want| want ? assert_equal(want, PrLinks::CLI.pr_ref(s), s) : assert_nil(PrLinks::CLI.pr_ref(s), s) }
+    }.each { |s, want| want ? assert_equal(want, PrLinks::GitHub.pr_ref(s), s) : assert_nil(PrLinks::GitHub.pr_ref(s), s) }
   end
 
   def test_every_spelling_of_a_pr_prints_the_linked_body
@@ -459,15 +459,15 @@ class PrLinksPrTest < Minitest::Test
   end
 
   def test_each_repo_keeps_its_latest_snapshots
-    keep = PrLinks::Linker::SNAPSHOTS
+    keep = PrLinks::Snapshots::KEPT
     widget = Array.new(keep + 2) { |i| File.join(@dir, "acme__widget", i.to_s) }
     other = File.join(@dir, "acme__gadget", "0")
     [*widget, other].each { |d| FileUtils.mkdir_p(d) }
-    PrLinks::Linker.prune(@dir)
+    PrLinks::Snapshots.prune(@dir)
     assert_equal widget, widget.select { |d| File.exist?(d) }, "another run may be reading any of them"
     widget.each_with_index { |d, i| File.utime(Time.now - 7200 - i, Time.now - 7200 - i, d) }
     File.utime(Time.now - 9000, Time.now - 9000, other)
-    PrLinks::Linker.prune(@dir)
+    PrLinks::Snapshots.prune(@dir)
     assert_equal widget.first(keep), widget.select { |d| File.exist?(d) }
     assert File.exist?(other), "counted per repo"
   end

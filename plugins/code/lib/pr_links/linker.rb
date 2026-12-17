@@ -17,13 +17,12 @@ module PrLinks
       @head = head
       @trekr = trekr
       @rq = rq
-      @cache = cache
       @cops = cops
       @jira = jira
       @changed = git.changed(base, head)
       @memo = {}
-      @snapshots = {}
-      @borrowed = {}
+      # A query on a cold checkout can answer while its first index is still running.
+      @snapshots = Snapshots.new(git, File.join(cache, base_repo.sub("/", "__"))) { |dir| @trekr.index(dir) if ruby_repo? && @trekr.ok? }
     end
 
     def sha(side)
@@ -44,82 +43,7 @@ module PrLinks
     end
 
     def snapshot(side)
-      snapshot_at(sha(side))
-    end
-
-    SNAPSHOT_DAYS = 2
-    SNAPSHOTS = 6 # per repo: a few PRs' base and head
-    IN_USE = 3600 # seconds: longer than a run takes, which touches its snapshots as it starts on them
-
-    # Snapshots are whole checkouts, one per sha, and quick to make again, so few are
-    # kept. Cop indexes are small and stay.
-    def self.prune(cache)
-      Dir.glob(File.join(cache, "*__*")).each do |repo|
-        dirs = last_used(File.join(repo, "*"))
-        old = dirs.select { |_, used| Time.now - used > SNAPSHOT_DAYS * 86_400 }
-        idle = dirs.select { |_, used| Time.now - used > IN_USE }
-        ((dirs.drop(SNAPSHOTS) & idle) | old).each { |dir, _| FileUtils.rm_rf(dir) }
-      end
-    end
-
-    # [[dir, time], ...], latest first.
-    def self.last_used(glob)
-      Dir.glob(glob).map do |dir|
-        [dir, File.mtime(dir)]
-      rescue Errno::ENOENT
-        nil # another run pruned it
-      end.compact.sort_by(&:last).reverse
-    end
-
-    # A directory holding exactly the commit, since trekr and rq answer for files on
-    # disk: a worktree of the repo that is already there, else a shared clone.
-    def snapshot_at(s)
-      @snapshots[s] ||= begin
-        dir = worktree_at(s) || begin
-          own = File.join(@cache, @base_repo.sub("/", "__"), s)
-          unless File.directory?(File.join(own, ".git"))
-            FileUtils.mkdir_p(File.dirname(own))
-            Steps.time("snapshot") { checkout(s, own) }
-          end
-          FileUtils.touch(own) # prune keeps what is in use
-          own
-        end
-        dir = File.realpath(dir) # trekr and rq report roots resolved (/var -> /private/var)
-        # A query on a cold checkout can answer while its first index is still running.
-        @trekr.index(dir) if ruby_repo? && @trekr.ok?
-        dir
-      end
-    end
-
-    def worktree_at(sha)
-      return if @own_only
-
-      @worktrees ||= @git.worktrees
-      dir = @worktrees.select { |_, at| at == sha }.keys.find { |d| pristine?(d, sha) }
-      @borrowed[dir] = sha if dir
-      dir
-    end
-
-    # Nothing edited, untracked or left out, and no submodule's files for the tools to index.
-    def pristine?(dir, sha)
-      git = Git.new(dir)
-      git.rev("HEAD") == sha &&
-        git.run("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all") == "" &&
-        git.run("config", "--get", "core.sparseCheckout")&.strip != "true" &&
-        @git.tree(sha).none? { |path, type| type == "commit" && File.exist?(File.join(dir, path, ".git")) }
-    end
-
-    def checkout(sha, dir)
-      tmp = "#{dir}.tmp#{Process.pid}"
-      [["clone", "-q", "--shared", "--no-checkout", @git.dir, tmp], ["-C", tmp, "checkout", "-q", "--detach", sha]].each do |args|
-        _, err, st = Steps.capture({}, "git", *args)
-        raise UsageError, "cannot check out #{sha[0, 7]}: #{err.strip}" unless st.success?
-      end
-      File.rename(tmp, dir)
-    rescue Errno::ENOTEMPTY, Errno::EEXIST
-      nil # another run made it first
-    ensure
-      FileUtils.rm_rf(tmp)
+      @snapshots.at(sha(side))
     end
 
     def other_code?
@@ -142,11 +66,11 @@ module PrLinks
 
     def analyze(body)
       refs = find_refs(body)
-      return refs if @borrowed.all? { |dir, sha| pristine?(dir, sha) }
+      return refs if @snapshots.intact?
 
       # A worktree changed while it was being read: answer again from snapshots.
-      @own_only = true
-      [@snapshots, @borrowed, @memo].each(&:clear)
+      @snapshots.own_only!
+      @memo.clear
       find_refs(body)
     end
 
@@ -917,7 +841,7 @@ module PrLinks
       tool = ruby ? @trekr : @rq
       return unless tool.ok?
 
-      rows = tool.symbols(snapshot_at(full), path)
+      rows = tool.symbols(@snapshots.at(full), path)
       return if rows.empty?
 
       rows.select { |r| r["name"] == name && r["line"] }.select do |r|
