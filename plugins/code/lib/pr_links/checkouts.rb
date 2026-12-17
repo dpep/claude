@@ -14,7 +14,7 @@ module PrLinks
     def find(named)
       known = load
       gone = known.reject { |repo, dir| !same_name?(repo, named) || holds(dir, repo) }
-      save(known.reject { |repo, _| gone.key?(repo) }) if gone.any?
+      State.update(STATE) { |now| gone.each { |repo, dir| now.delete(repo) if now[repo] == dir } } if gone.any?
       found = ((known.to_a - gone.to_a) + @rq.checkouts).select { |repo, _| same_name?(repo, named) }.uniq(&:last).map { |_, dir| holds(dir, named) }.compact
       repos = found.map { |repo, *| repo.downcase }.uniq
       raise UsageError, "#{named} could be #{repos.sort.join(" or ")}: name the owner" if repos.size > 1
@@ -25,10 +25,11 @@ module PrLinks
     # The main worktree, since linked ones come and go. One that is still there is kept:
     # any clone will do, and a throwaway must not displace it.
     def remember(repo, git)
-      known = load
-      return if File.directory?(known[repo.downcase].to_s)
+      repo = repo.downcase
+      return if File.directory?(load[repo].to_s)
 
-      save(known.merge(repo.downcase => git.worktrees.keys.first || git.dir))
+      dir = git.worktrees.keys.first || git.dir
+      State.update(STATE) { |now| now[repo] = dir }
     end
 
     private
@@ -48,10 +49,6 @@ module PrLinks
 
     def load
       State.load(STATE).select { |_, dir| dir.is_a?(String) }
-    end
-
-    def save(known)
-      State.save(STATE, known.sort.to_h)
     end
   end
 end

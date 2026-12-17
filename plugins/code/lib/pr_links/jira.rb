@@ -15,16 +15,21 @@ module PrLinks
     ALL = "*"
 
     def self.load
-      state = State.load(STATE)
-      %w[known ignored scanned acli].map { |k| [k, state[k].is_a?(Hash) ? state[k] : {}] }.to_h
+      shape(State.load(STATE))
     end
 
-    # Yields the state as it is now, then saves it: runs in parallel all learn.
     def self.update
-      State.lock(STATE) do
-        state = load
-        yield(state).tap { State.save(STATE, state) }
+      State.update(STATE) do |raw|
+        yield(raw.replace(shape(raw)))
       end
+    end
+
+    # The state without what is not of its shape, since the file is open to editing by hand.
+    def self.shape(raw)
+      hash = ->(v) { v.is_a?(Hash) ? v : {} }
+      lists = ->(v) { hash[v].map { |scope, sites| [scope, hash[sites].select { |_, projects| projects.is_a?(Array) }] }.to_h }
+      { "known" => lists[raw["known"]], "ignored" => lists[raw["ignored"]], "scanned" => hash[raw["scanned"]],
+        "acli" => hash[raw["acli"]].select { |_, listed| hash[listed]["projects"].is_a?(Array) } }
     end
 
     # Adds {site => [project, ...]} to a repo or owner.
@@ -141,7 +146,7 @@ module PrLinks
 
     def recent?(at)
       at && Time.now - Time.parse(at) < DAYS * 86_400
-    rescue ArgumentError
+    rescue ArgumentError, TypeError
       false
     end
 

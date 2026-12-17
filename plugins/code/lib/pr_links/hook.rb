@@ -39,18 +39,20 @@ module PrLinks
         Log.write("hook", "pr" => url, "skipped" => "auto is off")
         return
       end
-      report = StringIO.new
+      errors = StringIO.new
+      refs = warnings = nil
+      report = ->(*found) { refs, warnings = found }
       note = {}
-      code = CLI.main([url, *("--apply" if mode == "on"), "--timeout", TIMEOUT.to_s], stdin: StringIO.new, stdout: StringIO.new, stderr: report, via: "hook", note: note)
+      code = CLI.main([url, *("--apply" if mode == "on"), "--timeout", TIMEOUT.to_s], stdin: StringIO.new, stdout: StringIO.new, stderr: errors, via: "hook", note: note, report: report)
       return outside(url, mode) if note["outside"]
-      return "pr_links could not link #{url}: #{report.string.strip}" if code == 2
+      return "pr_links could not link #{url}: #{errors.string.strip}" if code == 2
 
-      review = to_review(report.string)
-      linked = note["counts"]["linked"]
+      review = Report.decisions(refs, warnings)
+      edits = refs.count(&:edit?)
       [
         ("pr_links added links to the description of #{url}. Start from the live body, not a local draft, for any further edit." if note["applied"]),
-        ("pr_links can link #{linked} reference(s) in #{url}: `pr_links #{url} --apply`. `pr_links auto on` makes this automatic; " \
-         "`pr_links auto off` stops this message. Ask the user before changing that setting." if mode == "report" && linked.positive?),
+        ("pr_links can link #{edits} reference(s) in #{url}: `pr_links #{url} --apply`. `pr_links auto on` makes this automatic; " \
+         "`pr_links auto off` stops this message. Ask the user before changing that setting." if mode == "report" && edits.positive?),
         ("References in #{url} that pr_links left for you to settle:\n#{review}" unless review.empty?)
       ].compact.join("\n\n").yield_self { |s| s unless s.empty? }
     end
@@ -59,11 +61,6 @@ module PrLinks
       "pr_links did not look at #{url}: it reads the code from a checkout of #{url[PR_URL, 1]}; #{Dir.pwd} is not one, and it knows of no other. " \
         "If there is one on this machine, run `pr_links #{url}#{" --apply" if mode == "on"} -C DIR` with its path, which it will remember. " \
         "If not, do not clone one for this; tell the user the references were not linked."
-    end
-
-    # The report without what needs no decision: links made, refs left alone.
-    def to_review(report)
-      report.split(/^(?=\S)/).reject { |s| s.match?(/\A(?:linked:|left alone|existing links verified|base |head |reading the code in |applied to )/) }.join.strip
     end
 
     def say(stdout, context)

@@ -21,7 +21,8 @@ VOLATILE := $(findstring $(HOME)/.claude/plugins/marketplaces/,$(CURDIR))
 # $(call install_bin,<path under CURDIR>,<installed name>)
 define install_bin
 @if [ -n "$(VOLATILE)" ]; then \
-    cp -f "$(CURDIR)/$(1)" "$(CLAUDE_BIN_DIR)/$(2)"; \
+    rm -f "$(CLAUDE_BIN_DIR)/$(2)"; \
+    cp "$(CURDIR)/$(1)" "$(CLAUDE_BIN_DIR)/$(2)"; \
     printf 'copied %-11s (from a clone Claude Code replaces)\n' "$(2)"; \
 else \
     ln -sf "$(CURDIR)/$(1)" "$(CLAUDE_BIN_DIR)/$(2)"; \

@@ -261,10 +261,13 @@ module PrLinks
       git.shallow? ? " This is a shallow clone: `git fetch --deepen=200` (or `git fetch --unshallow`) and retry." : ""
     end
 
-    # `note` collects what the log says about the run.
-    def main(argv, stdin: $stdin, stdout: $stdout, stderr: $stderr, via: "cli", note: {})
+    REREAD = 20 # seconds: a run that took longer may have missed an edit to the description
+
+    # `note` collects what the log says about the run. `report`, if given, is called with the
+    # refs and warnings in place of the text report.
+    def main(argv, stdin: $stdin, stdout: $stdout, stderr: $stderr, via: "cli", note: {}, report: nil)
       Steps.start
-      code = run(argv, note, stdin: stdin, stdout: stdout, stderr: stderr)
+      code = run(argv, note, stdin: stdin, stdout: stdout, stderr: stderr, report: report)
     rescue UsageError, OptionParser::ParseError, JSON::ParserError => e
       note["error"] = e.message
       stderr.puts "pr_links: #{e.message}"
@@ -276,7 +279,7 @@ module PrLinks
       stderr.puts "pr_links: internal error: #{e.class}: #{e.message} (`pr_links log --json` has the trace)"
       code = 2
     ensure
-      unless note["unlogged"]
+      if !note["unlogged"] || note["trace"]
         Log.write("run", { "via" => via, "args" => argv, "exit" => code, "seconds" => Steps.elapsed, "steps" => Steps.spent }.merge(note))
       end
     end
@@ -340,7 +343,7 @@ module PrLinks
       "#{Time.parse(r["at"]).localtime.strftime("%Y-%m-%d %H:%M:%S %Z")}  #{(r["via"] || r["event"]).ljust(5)}  #{what}#{": " unless what.empty?}#{facts}"
     end
 
-    def run(argv, note, stdin:, stdout:, stderr:)
+    def run(argv, note, stdin:, stdout:, stderr:, report:)
       opts = parse(argv)
       if opts[:help]
         note["unlogged"] = true
@@ -475,13 +478,17 @@ module PrLinks
         stdout.puts JSON.generate(sides.merge("head_pushed" => sides["head"]["pushed"], "summary" => summary))
       else
         stdout.write(out) unless opts[:apply]
-        Report.text(stderr, refs, sides, warnings, explain: opts[:explain])
+        report ? report.call(refs, warnings) : Report.text(stderr, refs, sides, warnings, explain: opts[:explain])
         return code unless opts[:apply] && out != bom + body
 
         if !sides["head"]["pushed"] && !opts[:allow_unpushed]
           note["skipped"] = "head is on no remote"
           stderr.puts "not applied: head #{sides["head"]["short"]} is on no remote (push it, or --allow-unpushed)"
         elsif opts[:pr]
+          if Steps.elapsed > REREAD && gh_pr(base_repo, number, "body")["body"] != meta["body"]
+            raise UsageError, "the description of #{note["pr"]} changed while this ran, so nothing was applied; run it again"
+          end
+
           gh("pr", "edit", number.to_s, "-R", base_repo, "--body-file", "-", stdin: out)
           note["applied"] = true
           stderr.puts "applied to #{note["pr"]}"

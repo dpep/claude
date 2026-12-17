@@ -24,6 +24,11 @@ module PrLinks
       self
     end
 
+    # Whether --apply changes the body here.
+    def edit?
+      status == "linked" || (status == "existing_wrong" && !chosen.nil?)
+    end
+
     def as_json
       {
         "span" => { "line" => line, "col" => col, "text" => text },

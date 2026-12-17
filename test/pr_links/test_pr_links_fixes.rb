@@ -264,6 +264,25 @@ class PrLinksFixesTest < Minitest::Test
     assert_match(/^`Thing#go` \(line 1, col 1\): owner_method, ambiguous\n  reason: .*\n  - rq head Thing \S+src.rs#L4\n      "impl A for Thing/, err)
   end
 
+  # Read as no hunks, a moved line would link to the base as if sure.
+  def test_the_users_diff_settings_do_not_matter
+    diffs = lambda do
+      git = PrLinks::Git.new(Repos.widget)
+      base, head = %w[origin/main feature].map { |r| git.rev(r) }
+      files = git.changed(base, head)
+      [files, files.keys.map { |f| git.hunks(base, head, f) }, git.touched_lines(base, head)]
+    end
+    plain = diffs.call
+    refute_empty plain[1].flatten
+    Dir.mktmpdir do |d|
+      File.write(File.join(d, "config"), "[diff]\n\texternal = /usr/bin/true\n\tnoprefix = true\n\tinterHunkContext = 50\n[color]\n\tdiff = always\n")
+      ENV["GIT_CONFIG_GLOBAL"] = File.join(d, "config")
+      assert_equal plain, diffs.call
+    ensure
+      ENV.delete("GIT_CONFIG_GLOBAL")
+    end
+  end
+
   def test_help_documents_every_flag_and_its_examples_parse
     out, _, st = Open3.capture3(BIN, "--help")
     assert_equal 0, st.exitstatus

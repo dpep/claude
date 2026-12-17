@@ -14,7 +14,7 @@ class PrLinksJiraTest < Minitest::Test
     #!/bin/sh
     echo "$*" >> "$STUB/gh.log"
     case "$1 $2" in
-      "pr view") ruby -rjson -e 'm = JSON.parse(File.read(ARGV[0])); m["body"] = File.read(ARGV[1]); puts JSON.generate(m)' "$STUB/meta.json" "$STUB/body" ;;
+      "pr view") ruby -EUTF-8 -rjson -e 'm = JSON.parse(File.read(ARGV[0])); m["body"] = File.read(ARGV[1]); puts JSON.generate(m)' "$STUB/meta.json" "$STUB/body" ;;
       "pr list") ruby -rjson -e 'puts JSON.generate([{ "author" => { "is_bot" => ENV["BOT"] == "1" }, "body" => File.read(ARGV[0]) }])' "$STUB/merged" ;;
       "pr edit") cat > "$STUB/body" ;;
     esac
@@ -100,6 +100,7 @@ class PrLinksJiraTest < Minitest::Test
     link("#{SITE}/browse/OPS-2\n", "--apply")
     assert_match(/browse/, link("OPS-1\n")[0])
     assert_equal 1, read("gh.log").scan("pr list").size, "however long ago"
+    assert_match(/^pr list .*--state merged/, read("gh.log"))
     assert_match(/jira   acme\/widget: learned .*acme.atlassian.net: PROJ/, run_bin("log")[0])
   end
 
@@ -199,6 +200,22 @@ class PrLinksJiraTest < Minitest::Test
     assert_match(/could not list the projects of #{SITE}/, run_bin("jira", "--refresh", env: with_acli)[1])
     _, err, = run_bin("jira", "--refresh")
     assert_match(/acli is not logged in/, err)
+  end
+
+  def test_a_state_file_of_the_wrong_shape_is_no_trouble
+    FileUtils.mkdir_p(File.join(@dir, "pr_links"))
+    ['{"known":{"acme/widget":["PROJ"]}}', %({"known":{"acme/widget":{"#{SITE}":null}}}), %({"acli":{"#{SITE}":3}}), '{"ignored":[]}'].each do |text|
+      write("pr_links/jira.json", text)
+      assert_equal "PROJ-1\n", link("PROJ-1\n")[0], text
+      know("PROJ")
+      assert_match(/browse/, link("PROJ-1\n", env: with_acli)[0], text)
+    end
+  end
+
+  def test_the_locale_does_not_matter
+    know("PROJ")
+    write("acli", "#!/bin/sh\necho '✓ acme.atlassian.net'\n")
+    assert_equal "— [PROJ-1](#{SITE}/browse/PROJ-1)\n", link("— PROJ-1\n", env: with_acli.merge("LC_ALL" => "C"))[0].force_encoding("UTF-8")
   end
 
   def test_the_jira_command
