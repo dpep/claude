@@ -10,22 +10,16 @@ permissions:
 
 jobs:
   test:
+    # 2.6 is the oldest Ruby pr_links supports, the one macOS ships. `make check` covers macOS
+    # itself: GitHub can be out of Macs, and then fails the job without running it.
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: macos-latest, ruby: system }
-          - { os: ubuntu-latest, ruby: "2.7" }
-          - { os: ubuntu-latest, ruby: "3.4" }
-    runs-on: ${{ matrix.os }}
+        ruby: ["2.6", "3.4"]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - if: matrix.ruby != 'system'
-        uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@v1
         with:
           ruby-version: ${{ matrix.ruby }}
-      # The oldest Ruby pr_links supports is the one macOS ships.
-      - if: matrix.ruby == 'system'
-        run: echo /usr/bin >> "$GITHUB_PATH"
-      - run: ruby -v
       - run: make test-pr_links
