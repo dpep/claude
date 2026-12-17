@@ -17,8 +17,9 @@ fi
 
 # Ruby's own warnings: unused variables, shadowing, unreachable code.
 for f in "$ROOT"/plugins/code/bin/pr_links "$ROOT"/plugins/code/lib/pr_links.rb "$ROOT"/plugins/code/lib/pr_links/*.rb; do
-  out="$(ruby -wc "$f" 2>&1)"
-  [ "$out" = "Syntax OK" ] || { printf '%s\n%s\n' "$f" "$out" >&2; exit 1; }
+  out="$(ruby -wc "$f" 2>&1)" || { printf '%s\n' "$out" >&2; exit 1; }
+  # Ruby's own libraries can warn too.
+  if grep -F "$f:" <<<"$out" >&2; then exit 1; fi
 done
 
 exec ruby -e 'dir = ARGV.shift; Dir["#{dir}/test_*.rb"].sort.each { |f| require f }' -- "$DIR" "$@"
