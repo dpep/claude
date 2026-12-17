@@ -4,7 +4,6 @@
 # hook that runs it. `gh` is a stub serving one PR of the widget repo.
 
 require_relative "repos"
-load PrLinksHelper::BIN unless defined?(PrLinks::CLI)
 
 class PrLinksPrTest < Minitest::Test
   include PrLinksHelper

@@ -4,7 +4,6 @@
 # built from a gem, and the link each cop gets. The network is a hash.
 
 require_relative "repos"
-load PrLinksHelper::BIN unless defined?(PrLinks::Cops)
 
 class PrLinksCopsTest < Minitest::Test
   include PrLinksHelper

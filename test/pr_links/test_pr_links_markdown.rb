@@ -5,7 +5,6 @@
 # everything rendered verbatim or owned by markup comes back as nothing.
 
 require_relative "helper"
-load PrLinksHelper::BIN unless defined?(PrLinks::Markdown)
 
 class PrLinksMarkdownTest < Minitest::Test
   # [[:code, content] | [:link, text, url] | [:text, chars], ...]
