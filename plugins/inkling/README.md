@@ -39,7 +39,9 @@ Each source uses a tool you probably already have, with no config file:
 | SessionStart | `inkling hook session-start` | Attaches the session's inbox, so news can be pushed to it. |
 | SessionEnd | `inkling hook session-end` | Detaches it. Watches and the cursor live on, so `claude --resume` gets the net change. |
 | UserPromptSubmit | `inkling hook prompt` | Adds anything that moved and wasn't already pushed. Prints nothing when nothing did. |
+| PreToolUse (async) | `inkling hook pre-tool` | Notes a merge or Jira transition as it starts, so a reading that catches it half way isn't pushed back to the session making it. Needs an inkling newer than 0.5.1; an older one ignores it. |
 | PostToolUse (async) | `inkling hook post-tool` | Watches PRs touched by `gh pr …` or `git push`, issues passed to `acli jira workitem …`, and Slack messages the session posts. |
+| PostToolUseFailure (async) | `inkling hook post-tool` | The same for a command that exits nonzero: `gh pr merge 42 && make test` merged even if the tests failed. |
 
 A resident `inkling` process starts itself when a subscribed session has
 something to watch, pushes each change to the sessions watching it, and exits
