@@ -116,7 +116,7 @@ class PrLinksFixesTest < Minitest::Test
     lines = out.lines.map { |l| JSON.parse(l) }
     assert_equal 3, lines.size
     assert_equal %w[`Widget::Added#fresh` `price`], lines[0..1].map { |r| r["span"]["text"] }
-    assert_equal %w[base head head_pushed summary], lines.last.keys
+    assert_equal %w[base head summary], lines.last.keys
   end
 
   def test_json_changes_nothing

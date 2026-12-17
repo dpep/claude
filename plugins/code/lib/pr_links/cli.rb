@@ -119,8 +119,7 @@ module PrLinks
 
       Env: PR_LINKS_TREKR, PR_LINKS_RQ, PR_LINKS_ACLI (the binaries), PR_LINKS_CACHE (cop indexes,
       and snapshots of commits no worktree has checked out, the last 6 per repo for 2
-      days; default ~/.cache/pr_links), PR_LINKS_DEBUG=1 (a trace on an internal error),
-      XDG_CONFIG_HOME, XDG_STATE_HOME.
+      days; default ~/.cache/pr_links), XDG_CONFIG_HOME, XDG_STATE_HOME.
     HELP
 
     COMMANDS = %w[cops auto jira log hook].freeze
@@ -178,8 +177,6 @@ module PrLinks
       stderr.puts "pr_links: #{e.message}"
       code = 2
     rescue StandardError => e
-      raise if ENV["PR_LINKS_DEBUG"]
-
       note.update("error" => "#{e.class}: #{e.message}", "trace" => Array(e.backtrace).first(5))
       stderr.puts "pr_links: internal error: #{e.class}: #{e.message} (`pr_links log --json` has the trace)"
       code = 2
@@ -318,10 +315,10 @@ module PrLinks
 
       case opts[:format]
       when :json
-        stdout.puts JSON.pretty_generate(sides.merge("head_pushed" => sides["head"]["pushed"], "refs" => refs.map(&:as_json), "summary" => summary))
+        stdout.puts JSON.pretty_generate(sides.merge("refs" => refs.map(&:as_json), "summary" => summary))
       when :ndjson
         refs.each { |r| stdout.puts JSON.generate(r.as_json) }
-        stdout.puts JSON.generate(sides.merge("head_pushed" => sides["head"]["pushed"], "summary" => summary))
+        stdout.puts JSON.generate(sides.merge("summary" => summary))
       else
         stdout.write(out) unless opts[:apply]
         report ? report.call(refs, warnings) : Report.text(stderr, refs, sides, warnings, explain: opts[:explain])
