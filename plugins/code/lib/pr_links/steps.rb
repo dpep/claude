@@ -4,6 +4,9 @@ module PrLinks
   # Where a run's time goes, and the --timeout that ends it. The deadline is checked
   # only between steps and while waiting on a process or a server, never mid-write.
   module Steps
+    # An inherited GIT_DIR would point git, and the tools that run it, at some other repository.
+    GIT_ENV = { "GIT_DIR" => nil, "GIT_WORK_TREE" => nil, "GIT_INDEX_FILE" => nil }.freeze
+
     module_function
 
     def start
@@ -59,6 +62,7 @@ module PrLinks
     # Open3.capture3, except that the deadline kills the command and all it started.
     # Only then does it get its own process group: there, it cannot prompt on the terminal.
     def capture(env, *cmd, stdin_data: "", **opts)
+      env = GIT_ENV.merge(env)
       return Open3.capture3(env, *cmd, stdin_data: stdin_data, **opts) unless @limit
 
       Open3.popen3(env, *cmd, pgroup: true, **opts) do |stdin, stdout, stderr, process|

@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 module PrLinks
-  # What runs learn, kept beside the log, a JSON object per file.
+  # What runs learn, kept beside the log, a JSON object per file. `update` is the only way
+  # to write one, since runs in parallel would undo each other's.
   module State
     module_function
 
@@ -14,6 +15,14 @@ module PrLinks
       v.is_a?(Hash) ? v : {}
     rescue SystemCallError, JSON::ParserError
       {}
+    end
+
+    # Yields the object as it is now, to change in place, then saves it.
+    def update(name)
+      lock(name) do
+        state = load(name)
+        yield(state).tap { save(name, state) }
+      end
     end
 
     # One process at a time, where the directory can be written to.
@@ -40,5 +49,7 @@ module PrLinks
     rescue SystemCallError
       nil # it is learned again next time
     end
+
+    private_class_method :lock, :save
   end
 end

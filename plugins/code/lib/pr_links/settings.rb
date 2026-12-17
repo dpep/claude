@@ -17,6 +17,8 @@ module PrLinks
       return {} unless File.file?(path)
 
       conf = JSON.parse(File.read(path))
+      raise UsageError, "#{path}: not of the form {\"auto\": MODE, \"scopes\": {SCOPE: MODE}}" unless conf.is_a?(Hash) && (conf["scopes"].nil? || conf["scopes"].is_a?(Hash))
+
       modes = [conf["auto"], *(conf["scopes"] || {}).values].compact
       raise UsageError, "#{path}: a mode is one of #{MODES.join(", ")}" unless (modes - MODES).empty?
 

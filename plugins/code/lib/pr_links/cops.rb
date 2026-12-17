@@ -73,7 +73,7 @@ module PrLinks
 
     # Gems a .rubocop.yml names.
     def configured(yml)
-      conf = YAML.safe_load(yml.to_s, [Symbol, Regexp], [], true)
+      conf = YAML.safe_load(yml.to_s, permitted_classes: [Symbol, Regexp], aliases: true)
       return [] unless conf.is_a?(Hash)
 
       listed = conf.values_at("require", "plugins").flat_map { |v| v.is_a?(Array) ? v : [v] }.compact
@@ -255,6 +255,7 @@ module PrLinks
 
       # The body, or nil on a 404.
       def http_get(url)
+        Steps.check! # no time left would read as no limit
         Timeout.timeout(Steps.left) { URI.parse(url).open("rb", open_timeout: 10, read_timeout: 30, &:read) }
       rescue OpenURI::HTTPError => e
         return if e.io.status.first == "404"
@@ -266,7 +267,7 @@ module PrLinks
       end
 
       def ls_remote(repo)
-        out, err, st = Steps.capture(GIT_ENV.merge("GIT_TERMINAL_PROMPT" => "0"), "git", "ls-remote", "--tags", "https://github.com/#{repo}.git")
+        out, err, st = Steps.capture({ "GIT_TERMINAL_PROMPT" => "0" }, "git", "ls-remote", "--tags", "https://github.com/#{repo}.git")
         raise FetchError, "tags of #{repo}: #{err.strip}" unless st.success?
 
         out.scan(%r{refs/tags/(\S+)$}).flatten

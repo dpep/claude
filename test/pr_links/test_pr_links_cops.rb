@@ -221,6 +221,18 @@ class PrLinksCopsTest < Minitest::Test
     assert_match(%r{/acme/cops/blob/\h+/lib/rubocop/cop/acme/no_sleep.rb#L2\z}, url)
   end
 
+  def test_no_download_starts_after_the_deadline
+    server = TCPServer.new("127.0.0.1", 0)
+    PrLinks::Steps.start
+    PrLinks::Steps.limit(0.001)
+    sleep 0.01
+    assert_raises(PrLinks::TimedOut) { PrLinks::Cops::Store.new(@dir).send(:http_get, "http://127.0.0.1:#{server.addr[1]}/") }
+    assert_nil server.accept_nonblock(exception: false).then { |r| r unless r == :wait_readable }
+  ensure
+    PrLinks::Steps.start
+    server.close
+  end
+
   def test_only_a_known_department_makes_a_missing_cop_worth_reporting
     found = refs("`Style/Typo`, `Admin/Users`, and the Client/Server split\n")
     assert_equal({ "`Style/Typo`" => ["unresolved", nil], "`Admin/Users`" => ["left_alone", nil] }, found)

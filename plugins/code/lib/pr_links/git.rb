@@ -1,9 +1,6 @@
 # frozen_string_literal: true
 
 module PrLinks
-  # An inherited GIT_DIR would point every `git -C` at some other repository.
-  GIT_ENV = { "GIT_DIR" => nil, "GIT_WORK_TREE" => nil, "GIT_INDEX_FILE" => nil }.freeze
-
   class Git
     attr_reader :dir
 
@@ -16,9 +13,15 @@ module PrLinks
 
     def run(*args)
       out, _err, st = Steps.time(args.first == "fetch" ? "git fetch" : "git") do
-        Steps.capture(GIT_ENV, "git", "-c", "core.quotepath=off", "-C", dir, *args)
+        Steps.capture({}, "git", "-c", "core.quotepath=off", "-C", dir, *args)
       end
       st.success? ? out.force_encoding(Encoding::UTF_8).scrub : nil
+    end
+
+    # A diff in git's own format, whatever the user's settings make of it.
+    def diff(*args)
+      run("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--inter-hunk-context=0",
+          "--src-prefix=a/", "--dst-prefix=b/", *args).to_s
     end
 
     # {directory => the commit checked out there}
@@ -68,14 +71,14 @@ module PrLinks
     end
 
     def changed(base, head)
-      run("diff", "--no-renames", "--name-status", "-z", base, head).to_s.split("\0").each_slice(2).map do |st, path|
+      diff("--name-status", "-z", base, head).split("\0").each_slice(2).map do |st, path|
         [path, st[0]]
       end.to_h
     end
 
     # [[old_start, old_count, new_start, new_count], ...]
     def hunks(base, head, path)
-      @hunks[[base, head, path]] ||= run("diff", "--no-renames", "-U0", base, head, "--", path).to_s.lines.map do |l|
+      @hunks[[base, head, path]] ||= diff("-U0", base, head, "--", path).lines.map do |l|
         m = l.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/) or next
         [m[1].to_i, (m[2] || 1).to_i, m[3].to_i, (m[4] || 1).to_i]
       end.compact
@@ -83,7 +86,7 @@ module PrLinks
 
     # Diff lines touched on each side: {path => {head: [lineno...], base: [lineno...]}}
     def touched_lines(base, head)
-      out = run("diff", "--no-renames", "-U0", base, head).to_s
+      out = diff("-U0", base, head)
       res = Hash.new { |h, k| h[k] = { head: [], base: [] } }
       path = nil
       old_ln = new_ln = 0

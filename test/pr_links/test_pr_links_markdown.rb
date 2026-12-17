@@ -79,6 +79,23 @@ class PrLinksMarkdownTest < Minitest::Test
     assert_equal "in", prose(%(<a name="x">in\n))
   end
 
+  # In each, only `out` is the author's own code span.
+  def test_spans_that_markup_owns
+    {
+      "parentheses in a URL" => "[`in`](https://x.test/a_(b)) `out`\n",
+      "a link title" => "[`in`](https://x.test/a \"t `in`\") `out`\n",
+      "a list item ends a span" => "- lone ` tick\n- `out`\n",
+      "a fence in a list item" => "- a\n\n     ```\n     `in`\n     ```\n- `out`\n",
+      "code deep in a list" => "- a\n\n          `in`\n\n`out`\n",
+      "tildes do not close backticks" => "```\n~~~\n`in`\n```\n`out`\n",
+      "a comment with a blank line" => "<!-- template\n\n`in`\n\n-->\n`out`\n",
+      "an inline comment" => "a <!-- `in` --> `out`\n",
+      "labels ignore case" => "[`Widget`] `out`\n\n[`widget`]: https://x.test\n",
+      "an unclosed link tag" => "x <a href=\"u\">`in`\n\n`out`\n",
+      "<kbd>" => "<b>x</b> <kbd>`in`</kbd> `out`\n"
+    }.each { |what, md| assert_equal ["out"], codes(md), what }
+  end
+
   def test_autolinks_and_bare_urls
     md = "Autolink <https://example.com/a.rb:3> and https://example.com/v?f=a.rb:3&x=1 bare.\n"
     assert_equal "Autolink | and | bare.", prose(md)

@@ -311,10 +311,79 @@ class PrLinksPrTest < Minitest::Test
     assert_equal 1, JSON.generate(hooks["hooks"]["PostToolUse"]).scan("pr_links hook").size
   end
 
+  def test_parallel_runs_keep_every_checkout
+    code = "load ARGV.shift; PrLinks::Checkouts.new(nil).remember(ARGV[0], PrLinks::Git.new(Dir.pwd))"
+    names = ("a".."j").map { |c| "acme/#{c}" }
+    names.map { |n| Thread.new { Open3.capture3(@env, "ruby", "-e", code, BIN, n, chdir: @repo) } }.each(&:join)
+    assert_equal names, JSON.parse(File.read(File.join(@dir, "pr_links/checkouts.json"))).keys.sort
+  end
+
+  def test_a_settings_file_of_the_wrong_shape_is_named
+    FileUtils.mkdir_p(File.join(@dir, "pr_links"))
+    file = File.join(@dir, "pr_links/config.json")
+    ["[]", '{"scopes":[]}'].each do |text|
+      File.write(file, text)
+      _, err, st = run_bin("auto")
+      assert_equal 2, st
+      assert_match(/\Apr_links: #{file}: /, err)
+    end
+  end
+
+  def test_a_bare_number_in_a_fork_is_the_upstream_pr
+    fork = File.join(@dir, "fork")
+    Repos.git(@dir, "clone", "-q", "--no-local", @repo, fork)
+    Repos.git(fork, "remote", "set-url", "origin", "git@github.com:someone/widget.git")
+    Repos.git(fork, "remote", "add", "upstream", "git@github.com:acme/widget.git")
+    assert_match(LINKED, run_bin("7", dir: fork)[0])
+  end
+
+  def test_an_inherited_git_dir_is_ignored
+    out, err, = run_bin("7", env: { "GIT_DIR" => "/nonexistent" })
+    assert_match(LINKED, out, err)
+  end
+
   def test_unknown_pr_exits_2
     _, err, st = run_bin("widget#8")
     assert_equal 2, st
     assert_match(/gh pr view: no such PR/, err)
+  end
+
+  def test_apply_writes_the_whole_body_to_that_pr
+    ref = "`lib/widget/added.rb:3`"
+    before = "## Why 🌲\r\n\r\n<!-- template\r\n\r\n#{ref}\r\n\r\n-->\r\n- [ ] see #{ref}, then `go`\r\n\r\n```rb\r\n#{ref}\r\n```\r\nlast line, no newline"
+    self.body = before
+    run_bin("widget#7", "--apply")
+    after = File.binread(File.join(@dir, "body")).force_encoding("UTF-8")
+    url = after[%r{\(https://github.com/someone/widget/blob/\h{7}/lib/widget/added.rb#L3\)}]
+    assert_equal before.sub("see #{ref}", "see [#{ref}]#{url}"), after
+    assert_equal "pr edit 7 -R acme/widget --body-file -", gh_log.lines.last.chomp
+  end
+
+  def test_a_refused_edit_exits_2
+    File.write(File.join(@dir, "gh"), GH.sub('"pr edit") cat > "$GH_DIR/body" ;;', '"pr edit") echo "HTTP 403" >&2; exit 1 ;;'))
+    _, err, st = run_bin("widget#7", "--apply")
+    assert_equal 2, st, err
+    refute_includes err, "applied to"
+  end
+
+  # Runs the script as if it had taken `seconds`, over a PR edited as it was read.
+  def apply_after(seconds)
+    File.write(File.join(@dir, "gh"), GH.sub('"$GH_DIR/body" ;;', '"$GH_DIR/body"; [ -f "$GH_DIR/edited" ] || echo "One more line." | tee "$GH_DIR/edited" >> "$GH_DIR/body" ;;'))
+    code = "load ARGV.shift; PrLinks::Steps.define_singleton_method(:elapsed) { #{seconds} }; exit PrLinks::CLI.main(ARGV)"
+    _, err, st = Open3.capture3(@env, "ruby", "-e", code, BIN, "7", "--apply", chdir: @repo)
+    [err, st.exitstatus]
+  end
+
+  def test_a_slow_run_leaves_a_description_edited_meanwhile
+    err, st = apply_after(21)
+    assert_equal 2, st
+    assert_match(/changed while this ran, so nothing was applied/, err)
+    assert_equal "`Widget::Added#fresh`\nOne more line.\n", body
+  end
+
+  def test_a_quick_run_does_not_read_the_description_again
+    assert_equal 0, apply_after(19).last
+    assert_equal 1, gh_log.scan("pr view").size
   end
 
   # --- the hook ---
@@ -327,6 +396,16 @@ class PrLinksPrTest < Minitest::Test
     assert_match(/added links to the description of #{URL}/, context)
     assert_match(/`price` is a plain word/, context)
     refute_match(/Widget::Added#fresh/, context, "links made need no decision")
+  end
+
+  def test_hook_does_not_ask_for_what_it_fixed
+    wrong = "[`Widget::Added#fresh`](https://github.com/someone/widget/blob/#{Repos.git(@repo, "rev-parse", "feature")}/lib/widget/added.rb#L1)\n"
+    self.body = wrong
+    assert_match(/can link 1 reference/, hook("gh pr create --fill"))
+    auto("on")
+    context = hook("gh pr create --fill")
+    assert_match(LINKED, body)
+    refute_match(/settle/, context)
   end
 
   def test_hook_only_reports_until_turned_on
@@ -350,6 +429,17 @@ class PrLinksPrTest < Minitest::Test
     auto("on")
     self.body = "Plain prose.\n"
     assert_nil hook("gh pr create --fill")
+  end
+
+  def test_which_commands_and_output_the_hook_acts_on
+    ["gh pr edit 7 -b x", "gh pr edit 7 -F b.md", "GH_HOST=github.com gh pr create --fill"].each { |c| assert hook(c), c }
+    assert_nil hook("gh pr create", stdout: "a pull request already exists: #{URL}\n")
+    assert_match(/no such PR/, hook("gh pr create", stdout: "#{URL}\nhttps://github.com/acme/widget/pull/8\n"))
+  end
+
+  def test_a_payload_the_hook_cannot_read_is_no_error
+    out, _, st = Open3.capture3(@env, BIN, "hook", stdin_data: "{")
+    assert_equal ["", 0], [out, st.exitstatus]
   end
 
   def test_hook_links_an_edit_only_when_it_sets_the_body
@@ -462,8 +552,10 @@ class PrLinksPrTest < Minitest::Test
     widget = Array.new(keep + 2) { |i| File.join(@dir, "acme__widget", i.to_s) }
     other = File.join(@dir, "acme__gadget", "0")
     [*widget, other].each { |d| FileUtils.mkdir_p(d) }
-    widget.each_with_index { |d, i| File.utime(Time.now - i, Time.now - i, d) }
-    File.utime(Time.now - 3600, Time.now - 3600, other)
+    PrLinks::Linker.prune(@dir)
+    assert_equal widget, widget.select { |d| File.exist?(d) }, "another run may be reading any of them"
+    widget.each_with_index { |d, i| File.utime(Time.now - 7200 - i, Time.now - 7200 - i, d) }
+    File.utime(Time.now - 9000, Time.now - 9000, other)
     PrLinks::Linker.prune(@dir)
     assert_equal widget.first(keep), widget.select { |d| File.exist?(d) }
     assert File.exist?(other), "counted per repo"

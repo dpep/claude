@@ -9,8 +9,6 @@ module PrLinks
   QUALIFIED = /\A((?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)(#|\.|::)(#{IDENT})\z/.freeze
 
   class Linker
-    attr_reader :warnings
-
     def initialize(git:, base_repo:, head_repo:, base:, head:, trekr:, rq:, cache:, cops:, jira:)
       @git = git
       @base_repo = base_repo
@@ -24,7 +22,6 @@ module PrLinks
       @jira = jira
       @changed = git.changed(base, head)
       @memo = {}
-      @warnings = []
       @snapshots = {}
       @borrowed = {}
     end
@@ -52,6 +49,7 @@ module PrLinks
 
     SNAPSHOT_DAYS = 2
     SNAPSHOTS = 6 # per repo: a few PRs' base and head
+    IN_USE = 3600 # seconds: longer than a run takes, which touches its snapshots as it starts on them
 
     # Snapshots are whole checkouts, one per sha, and quick to make again, so few are
     # kept. Cop indexes are small and stay.
@@ -59,7 +57,8 @@ module PrLinks
       Dir.glob(File.join(cache, "*__*")).each do |repo|
         dirs = last_used(File.join(repo, "*"))
         old = dirs.select { |_, used| Time.now - used > SNAPSHOT_DAYS * 86_400 }
-        (dirs.drop(SNAPSHOTS) | old).each { |dir, _| FileUtils.rm_rf(dir) }
+        idle = dirs.select { |_, used| Time.now - used > IN_USE }
+        ((dirs.drop(SNAPSHOTS) & idle) | old).each { |dir, _| FileUtils.rm_rf(dir) }
       end
     end
 
@@ -113,7 +112,7 @@ module PrLinks
     def checkout(sha, dir)
       tmp = "#{dir}.tmp#{Process.pid}"
       [["clone", "-q", "--shared", "--no-checkout", @git.dir, tmp], ["-C", tmp, "checkout", "-q", "--detach", sha]].each do |args|
-        _, err, st = Steps.capture(GIT_ENV, "git", *args)
+        _, err, st = Steps.capture({}, "git", *args)
         raise UsageError, "cannot check out #{sha[0, 7]}: #{err.strip}" unless st.success?
       end
       File.rename(tmp, dir)
@@ -147,7 +146,7 @@ module PrLinks
 
       # A worktree changed while it was being read: answer again from snapshots.
       @own_only = true
-      [@snapshots, @borrowed, @memo, @warnings].each(&:clear)
+      [@snapshots, @borrowed, @memo].each(&:clear)
       find_refs(body)
     end
 

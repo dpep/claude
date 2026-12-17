@@ -21,6 +21,14 @@ module PrLinks
       warnings.each { |w| io.puts "warning: #{w}" }
     end
 
+    # What is left for someone to decide.
+    def decisions(refs, warnings)
+      io = StringIO.new
+      grouped(io, refs.select { |r| REVIEW.include?(r.status) && !r.edit? })
+      warnings.each { |w| io.puts "warning: #{w}" }
+      io.string.strip
+    end
+
     def grouped(io, refs)
       by = refs.group_by(&:status)
       section(io, "linked", by["linked"]) do |rs|
