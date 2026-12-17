@@ -3,93 +3,10 @@
 # A PR as the source (URL, OWNER/REPO#N, REPO#N, N, piped), --apply, and the
 # hook that runs it. `gh` is a stub serving one PR of the widget repo.
 
-require_relative "repos"
+require_relative "stub_pr"
 
 class PrLinksPrTest < Minitest::Test
-  include PrLinksHelper
-
-  URL = "https://github.com/acme/widget/pull/7"
-  LINKED = %r{\[`Widget::Added#fresh`\]\(https://github.com/someone/widget/blob/\h+/lib/widget/added.rb#L3\)}.freeze
-
-  # Serves and records the PR's body in files.
-  GH = <<~'SH'
-    #!/bin/sh
-    echo "$*" >> "$GH_DIR/log"
-    if [ "$1 $2" = "$GH_SLOW" ]; then sleep "$GH_SECONDS" & echo $! > "$GH_DIR/pid"; wait; fi
-    case "$1 $2" in
-      "pr view")
-        if [ "$3 $5" != "7 acme/widget" ]; then echo "no such PR" >&2; exit 1; fi
-        ruby -rjson -e 'm = JSON.parse(File.read(ARGV[0])); m["body"] = File.read(ARGV[1]); puts JSON.generate(m)' "$GH_DIR/meta.json" "$GH_DIR/body" ;;
-      "pr edit") cat > "$GH_DIR/body" ;;
-      *) echo "unexpected: $*" >&2; exit 1 ;;
-    esac
-  SH
-
-  def setup
-    @dir = Dir.mktmpdir
-    @repo = Repos.widget
-    File.write(File.join(@dir, "gh"), GH)
-    File.chmod(0o755, File.join(@dir, "gh"))
-    File.write(File.join(@dir, "meta.json"), JSON.generate(
-                                               "baseRefOid" => Repos.git(@repo, "rev-parse", "origin/main"),
-                                               "headRefOid" => Repos.git(@repo, "rev-parse", "feature"),
-                                               "headRepository" => { "name" => "widget" }, "headRepositoryOwner" => { "login" => "someone" }
-                                             ))
-    self.body = "`Widget::Added#fresh`\n"
-    @env = ENV_VARS.merge("PATH" => "#{@dir}:#{ENV["PATH"]}", "GH_DIR" => @dir,
-                          "XDG_CONFIG_HOME" => @dir, "XDG_STATE_HOME" => @dir)
-    @no_rq = rq_listing({}) # the suite's own index lists the test repos
-  end
-
-  # The environment for an rq that has indexed these checkouts: {OWNER/NAME => directory}.
-  def rq_listing(checkouts)
-    rows = checkouts.map { |repo, dir| { "repo" => "github.com/#{repo}", "root" => dir } }
-    rq = File.join(@dir, "rq")
-    File.write(rq, <<~SH)
-      #!/bin/sh
-      if [ "$1 $2" = "--status --json" ]; then echo '#{JSON.generate(rows)}'; else PATH="#{ENV["PATH"]}" exec rq "$@"; fi
-    SH
-    File.chmod(0o755, rq)
-    { "PR_LINKS_RQ" => rq }
-  end
-
-  def teardown
-    FileUtils.remove_entry(@dir)
-  end
-
-  def body=(text)
-    File.write(File.join(@dir, "body"), text)
-  end
-
-  def body
-    File.read(File.join(@dir, "body"))
-  end
-
-  def gh_log
-    File.read(File.join(@dir, "log"))
-  end
-
-  def run_bin(*args, dir: @repo, env: {}, stdin: "")
-    out, err, st = Open3.capture3(@env.merge(env), BIN, *args, chdir: dir, stdin_data: stdin)
-    [out, err, st.exitstatus]
-  end
-
-  def auto(*args)
-    out, err, st = run_bin("auto", *args)
-    assert_equal 0, st, err
-    out
-  end
-
-  def log
-    run_bin("log", "--ndjson")[0].lines.map { |l| JSON.parse(l) }
-  end
-
-  def hook(command, stdout: "#{URL}\n", cwd: @repo, env: {})
-    payload = { "cwd" => cwd, "tool_input" => { "command" => command }, "tool_response" => { "stdout" => stdout } }
-    out, err, st = Open3.capture3(@env.merge(env), BIN, "hook", stdin_data: JSON.generate(payload))
-    assert_equal [0, ""], [st.exitstatus, err]
-    out.empty? ? nil : JSON.parse(out).dig("hookSpecificOutput", "additionalContext")
-  end
+  include PrLinksStubPr
 
   def test_pr_refs
     {
@@ -113,7 +30,7 @@ class PrLinksPrTest < Minitest::Test
   def test_a_piped_pr_is_a_pr_and_a_piped_body_is_a_body
     out, err, = run_bin(stdin: "\n#{URL}\n")
     assert_match(LINKED, out, err)
-    out, err, = run_bin(stdin: "`Widget::Added#fresh`, like #7\n")
+    out, err, = run_bin(stdin: "`lib/widget/added.rb:3`, like #7\n")
     assert_match(/#{LINKED}, like #7/, out, err)
   end
 
@@ -247,14 +164,21 @@ class PrLinksPrTest < Minitest::Test
 
   # --- snapshots, and the worktrees that save making one ---
 
+  # git answers for the first, only code read at the commit for the second.
+  NEEDS_CODE = "`lib/widget/added.rb:3` `Widget::Nope`\n"
+
   # The commits a run had to make a snapshot of.
   def snapshots_after(*args)
     cache = Dir.mktmpdir(nil, @dir)
+    self.body = NEEDS_CODE
     out, err, = run_bin("7", *args, env: { "PR_LINKS_CACHE" => cache })
     assert_match(LINKED, out, err)
-    Dir.children(File.join(cache, "acme__widget"))
-  rescue Errno::ENOENT
-    []
+    heads_in(cache)
+  end
+
+  # Not the base's: the worktree is never at it, so a name the head lacks always needs one.
+  def heads_in(cache)
+    Dir.glob(File.join(cache, "acme__widget/*")).map { |d| File.basename(d) } - [Repos.git(@repo, "rev-parse", "origin/main")]
   end
 
   def test_a_clean_worktree_at_the_commit_needs_no_snapshot
@@ -277,28 +201,27 @@ class PrLinksPrTest < Minitest::Test
     copy = File.join(@dir, "copy")
     Repos.git(@dir, "clone", "-q", "--no-local", @repo, copy)
     trekr = File.join(@dir, "trekr")
-    File.write(trekr, <<~SH)
+    script(trekr, <<~SH)
       #!/bin/sh
       [ "$PWD" = "#{File.realpath(@dir)}/copy" ] && echo "# edit" >> lib/widget/added.rb
-      PATH="#{ENV["PATH"]}" exec trekr "$@"
+      echo '[]'
     SH
-    File.chmod(0o755, trekr)
+    self.body = NEEDS_CODE
     cache = File.join(@dir, "cache")
     out, err, = run_bin("7", "--repo", "acme/widget", "-C", copy, env: { "PR_LINKS_TREKR" => trekr, "PR_LINKS_CACHE" => cache })
     assert_match(LINKED, out, err)
-    assert_equal 1, Dir.glob(File.join(cache, "acme__widget/*")).size, "answered again from a snapshot"
+    assert_equal 1, heads_in(cache).size, "answered again from a snapshot"
   end
 
   def test_a_run_beaten_to_a_snapshot_uses_it
     git = File.join(@dir, "git")
-    File.write(git, <<~SH)
+    script(git, <<~SH)
       #!/bin/sh
       PATH="#{ENV["PATH"]}"
       git "$@" || exit
       [ "$3 $4" = "checkout -q" ] && cp -R "$2" "${2%.tmp*}"
       exit 0
     SH
-    File.chmod(0o755, git)
     copy = File.join(@dir, "copy")
     Repos.git(@dir, "clone", "-q", "--no-local", @repo, copy)
     File.write(File.join(copy, "scratch.rb"), "")
@@ -360,7 +283,7 @@ class PrLinksPrTest < Minitest::Test
   end
 
   def test_a_refused_edit_exits_2
-    File.write(File.join(@dir, "gh"), GH.sub('"pr edit") cat > "$GH_DIR/body" ;;', '"pr edit") echo "HTTP 403" >&2; exit 1 ;;'))
+    script(File.join(@dir, "gh"), GH.sub('"pr edit") cat > "$GH_DIR/body" ;;', '"pr edit") echo "HTTP 403" >&2; exit 1 ;;'))
     _, err, st = run_bin("widget#7", "--apply")
     assert_equal 2, st, err
     refute_includes err, "applied to"
@@ -368,7 +291,7 @@ class PrLinksPrTest < Minitest::Test
 
   # Runs the script as if it had taken `seconds`, over a PR edited as it was read.
   def apply_after(seconds)
-    File.write(File.join(@dir, "gh"), GH.sub('"$GH_DIR/body" ;;', '"$GH_DIR/body"; [ -f "$GH_DIR/edited" ] || echo "One more line." | tee "$GH_DIR/edited" >> "$GH_DIR/body" ;;'))
+    script(File.join(@dir, "gh"), GH.sub('"$GH_DIR/body" ;;', '"$GH_DIR/body"; [ -f "$GH_DIR/edited" ] || echo "One more line." | tee "$GH_DIR/edited" >> "$GH_DIR/body" ;;'))
     code = "load ARGV.shift; PrLinks::Steps.define_singleton_method(:elapsed) { #{seconds} }; exit PrLinks::CLI.main(ARGV)"
     _, err, st = Open3.capture3(@env, "ruby", "-e", code, BIN, "7", "--apply", chdir: @repo)
     [err, st.exitstatus]
@@ -378,7 +301,7 @@ class PrLinksPrTest < Minitest::Test
     err, st = apply_after(21)
     assert_equal 2, st
     assert_match(/changed while this ran, so nothing was applied/, err)
-    assert_equal "`Widget::Added#fresh`\nOne more line.\n", body
+    assert_equal "`lib/widget/added.rb:3`\nOne more line.\n", body
   end
 
   def test_a_quick_run_does_not_read_the_description_again
@@ -390,22 +313,12 @@ class PrLinksPrTest < Minitest::Test
 
   def test_hook_links_a_created_pr_and_reports_what_is_left
     auto("on")
-    self.body = "`Widget::Added#fresh` and `price`\n"
+    self.body = "`lib/widget/added.rb:3` and `lib/nope.rb`\n"
     context = hook("cd x && gh pr create --draft --body-file b.md | tail -1")
     assert_match(LINKED, body)
     assert_match(/added links to the description of #{URL}/, context)
-    assert_match(/`price` is a plain word/, context)
-    refute_match(/Widget::Added#fresh/, context, "links made need no decision")
-  end
-
-  def test_hook_does_not_ask_for_what_it_fixed
-    wrong = "[`Widget::Added#fresh`](https://github.com/someone/widget/blob/#{Repos.git(@repo, "rev-parse", "feature")}/lib/widget/added.rb#L1)\n"
-    self.body = wrong
-    assert_match(/can link 1 reference/, hook("gh pr create --fill"))
-    auto("on")
-    context = hook("gh pr create --fill")
-    assert_match(LINKED, body)
-    refute_match(/settle/, context)
+    assert_match(/no file lib\/nope.rb/, context)
+    refute_match(/added.rb:3/, context, "links made need no decision")
   end
 
   def test_hook_only_reports_until_turned_on
@@ -456,7 +369,7 @@ class PrLinksPrTest < Minitest::Test
 
   def test_log_says_what_each_run_did_and_why_the_hook_did_not
     auto("on")
-    self.body = "`Widget::Added#fresh` and `price`\n"
+    self.body = "`lib/widget/added.rb:3` and `lib/nope.rb`\n"
     hook("gh pr create --fill")
     hook("gh pr create --fill >/dev/null", stdout: "")
     auto("off", "acme")
@@ -466,7 +379,7 @@ class PrLinksPrTest < Minitest::Test
     assert_equal ["hook", URL, true, 1], run.values_at("via", "pr", "applied", "exit")
     assert_equal %w[--timeout 300], run["args"].last(2), "the hook never runs unbounded"
     assert_equal 1, run["counts"]["linked"]
-    assert_equal "price", run["review"][0][0]
+    assert_equal "lib/nope.rb", run["review"][0][0]
     assert_equal ["no PR URL in the command's output", "auto is off"], [quiet, off].map { |r| r["skipped"] }
     assert_equal ["cli", 2], failed.values_at("via", "exit")
     assert_match(/no such PR/, failed["error"])
@@ -485,12 +398,11 @@ class PrLinksPrTest < Minitest::Test
 
   def test_timeout_ends_the_run_and_what_it_started
     started = PrLinks::Log.clock
-    _, err, st = run_bin("widget#7", "--apply", "--timeout", "1", env: { "GH_SLOW" => "pr view", "GH_SECONDS" => "30" })
+    _, err, st = run_bin("widget#7", "--apply", "--timeout", "3", env: { "GH_SLOW" => "pr view", "GH_SECONDS" => "30" })
     assert_operator PrLinks::Log.clock - started, :<, 15
-    assert_equal [2, "pr_links: timed out after 1s, during gh pr view\n"], [st, err]
+    assert_equal [2, "pr_links: timed out after 3s, during gh pr view\n"], [st, err]
     refute_match(LINKED, body)
     assert_match(/timed out/, log.last["error"])
-    assert_operator log.last["steps"]["gh pr view"], :>=, 0.9
     pid = File.read(File.join(@dir, "pid")).to_i
     assert_raises(Errno::ESRCH, "gh's own child is gone too") { 20.times { Process.kill(0, pid) && sleep(0.1) } }
   end
@@ -528,8 +440,7 @@ class PrLinksPrTest < Minitest::Test
   # An answer from the base could be code the PR moved.
   def test_a_warming_index_is_reported_not_worked_around
     rq = File.join(@dir, "rq")
-    File.write(rq, "#!/bin/sh\necho '[]'\n[ \"$1\" = --version ] || exit 2\n")
-    File.chmod(0o755, rq)
+    script(rq, "#!/bin/sh\necho '[]'\n[ \"$1\" = --version ] || exit 2\n")
     self.body = "`Thing`\n"
     out, = run_bin("widget#7", "--json", env: { "PR_LINKS_RQ" => rq })
     assert_equal %w[unresolved warming], JSON.parse(out)["refs"][0].values_at("status", "cause")

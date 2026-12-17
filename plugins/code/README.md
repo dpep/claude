@@ -22,7 +22,7 @@ Programming workflow & code-navigation skills. The `rq` and `gqls` skills drive 
   (other languages) when they are installed. A hook runs it after `gh pr create`
   and after a `gh pr edit` that sets the body. By default it only reports;
   `pr_links auto on` lets it edit your PRs, everywhere or for one owner or repo,
-  and `pr_links auto off` silences it. Its suite: `make test-pr_links`.
+  and `pr_links auto off` silences it. Its suite: `make test-pr_links` (offline, in `make check`) and `make test-pr_links-live` (real PRs, before a release).
 - **rq** — find where a symbol is defined via the `rq` CLI; ranks the most-likely
   definition first (prefer over grep/rg for "where is X defined"). Includes
   binary install/update guidance (`brew install dpep/tools/rq`).

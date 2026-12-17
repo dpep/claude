@@ -1,4 +1,4 @@
-.PHONY: build test test-pr_links fmt fmt-check lint check install install-pr_links uninstall clean
+.PHONY: build test test-pr_links test-pr_links-live fmt fmt-check lint check install install-pr_links uninstall clean
 
 # Skills are markdown and need no build. Some of them drive a small CLI;
 # those live in rust/ and land on PATH via `make install`.
@@ -38,11 +38,15 @@ test:
 	bash script/find-gem-test.sh
 	bash script/code-gc-test.sh
 	bash script/install-test.sh
+	bash script/pr_links-test.sh
 	claude plugin test plugins/quiet-mode
 
-# Not in `check`: its gold set clones public repos and expects a recent trekr.
 test-pr_links:
 	bash script/pr_links-test.sh
+
+# Not in `check`: clones public repos and expects a recent trekr. Run before releasing pr_links.
+test-pr_links-live:
+	bash script/pr_links-test.sh --live
 
 fmt:
 	cd rust && cargo fmt --all

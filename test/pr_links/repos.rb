@@ -181,3 +181,32 @@ module Repos
     dir
   end
 end
+
+# Runs pr_links over a body, in one of those repos.
+module PrLinksBody
+  include PrLinksHelper
+
+  BASE = "https://github.com/acme/widget/blob/"
+  HEAD = "https://github.com/someone/widget/blob/"
+
+  def run_body(body, dir: Repos.widget, args: [], env: {})
+    Dir.mktmpdir do |d|
+      path = File.join(d, "body.md")
+      File.binwrite(path, body)
+      out, err, st = Open3.capture3(ENV_VARS.merge(env), BIN, "--body", path, "-C", dir, *args)
+      [out, err, st.exitstatus]
+    end
+  end
+
+  # The --json document for a body, or flunks with what pr_links printed.
+  def json(body, **kw)
+    out, err, = run_body(body, args: ["--json"], **kw)
+    JSON.parse(out)
+  rescue JSON::ParserError
+    flunk "not JSON:\n#{out}\n#{err}"
+  end
+
+  def ref(doc, text)
+    doc["refs"].find { |r| r["span"]["text"] == text } or flunk "no ref #{text} in #{doc["refs"].map { |r| r["span"]["text"] }}"
+  end
+end
