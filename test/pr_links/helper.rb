@@ -22,6 +22,7 @@ module PrLinksHelper
     "RQ_DB" => File.join(STATE, "rq.db"),
     "XDG_CONFIG_HOME" => File.join(STATE, "config"),
     "XDG_STATE_HOME" => File.join(STATE, "state"),
+    "PR_LINKS_ACLI" => "/nonexistent/acli", # never the user's JIRA
     "PR_LINKS_TREKR" => ENV.fetch("PR_LINKS_TREKR", "trekr")
   }.freeze
   # Tests that load the script and call into it log there too, not to the user's log.

@@ -107,7 +107,49 @@ module PrLinks
     end
   end
 
-  # One JSON object per run, hook decision, and cop index build's start and end. Never the body.
+  # What runs learn, kept beside the log, a JSON object per file.
+  module State
+    module_function
+
+    def path(name)
+      File.join(File.dirname(Log.path), name)
+    end
+
+    def load(name)
+      v = JSON.parse(File.read(path(name)))
+      v.is_a?(Hash) ? v : {}
+    rescue SystemCallError, JSON::ParserError
+      {}
+    end
+
+    # One process at a time, where the directory can be written to.
+    def lock(name, &block)
+      file = begin
+        FileUtils.mkdir_p(File.dirname(path(name)))
+        File.open("#{path(name)}.lock", File::RDWR | File::CREAT)
+      rescue SystemCallError
+        return block.call
+      end
+      begin
+        file.flock(File::LOCK_EX)
+        block.call
+      ensure
+        file.close
+      end
+    end
+
+    def save(name, value)
+      FileUtils.mkdir_p(File.dirname(path(name)))
+      tmp = "#{path(name)}.#{Process.pid}"
+      File.write(tmp, JSON.pretty_generate(value) + "\n")
+      File.rename(tmp, path(name))
+    rescue SystemCallError
+      nil # it is learned again next time
+    end
+  end
+
+  # One JSON object per run, hook decision, cop index build's start and end, and JIRA
+  # project learned. Never the body.
   module Log
     MAX = 1_048_576
 
@@ -243,7 +285,7 @@ module PrLinks
                     dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6
                     head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option
                     p param search section summary table tbody td tfoot th thead title tr track ul].freeze
-    VERBATIM_TAGS = %w[code pre kbd samp tt var].freeze
+    VERBATIM_TAGS = %w[a code pre kbd samp tt var].freeze
     ATTR = /\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?/.freeze
     OPEN_TAG = %r{<[A-Za-z][A-Za-z0-9-]*(?:#{ATTR})*\s*/?>}.freeze
     CLOSE_TAG = %r{</[A-Za-z][A-Za-z0-9-]*\s*>}.freeze
@@ -461,7 +503,7 @@ module PrLinks
         return nil if stop > to
 
         name = m[0][/\A<([A-Za-z0-9-]+)/, 1].downcase
-        if VERBATIM_TAGS.include?(name) && !m[0].end_with?("/>")
+        if VERBATIM_TAGS.include?(name) && !m[0].end_with?("/>") && (name != "a" || m[0].match?(/\shref\s*=/i))
           close = text.match(%r{</#{name}\s*>}i, stop)
           stop = close && close.end(0) <= to ? close.end(0) : to
         end
@@ -791,12 +833,10 @@ module PrLinks
   # Where each repo was last found, so that a PR can be linked from any directory. Only
   # a hint: a directory counts once its remotes say that it still holds the repo.
   class Checkouts
+    STATE = "checkouts.json"
+
     def initialize(rq)
       @rq = rq
-    end
-
-    def path
-      File.join(File.dirname(Log.path), "checkouts.json")
     end
 
     # [OWNER/NAME, its checkout's Git, its remotes] for a repo as written in a PR, or nil.
@@ -836,19 +876,209 @@ module PrLinks
     end
 
     def load
-      known = JSON.parse(File.read(path))
-      known.is_a?(Hash) ? known.select { |_, dir| dir.is_a?(String) } : {}
-    rescue SystemCallError, JSON::ParserError
-      {}
+      State.load(STATE).select { |_, dir| dir.is_a?(String) }
     end
 
     def save(known)
-      FileUtils.mkdir_p(File.dirname(path))
-      tmp = "#{path}.#{Process.pid}"
-      File.write(tmp, JSON.pretty_generate(known.sort.to_h) + "\n")
-      File.rename(tmp, path)
+      State.save(STATE, known.sort.to_h)
+    end
+  end
+
+  # ---------- JIRA tickets ----------
+
+  # Which JIRA site a ticket key belongs to. `UTF-8` is spelled like a ticket, so only a
+  # known project is one: a repo's ticket URLs, `pr_links jira`, and acli's project list say.
+  # Known per repo: what a private one shows must not surface in a public one.
+  class Jira
+    KEY = /[A-Z][A-Z0-9_]+-[1-9]\d*/.freeze
+    PROSE = %r{(?<![[:alnum:]_/.`\-@:\#&=])#{KEY}(?![[:alnum:]_/`@]|-[[:alnum:]]|\.[[:alnum:]])}.freeze
+    URL = %r{(https://[\w.-]+(?:/[\w.-]+)*)/browse/([A-Z][A-Z0-9_]+)-\d+}.freeze
+    CODE = /^ *(```|~~~).*?(?:^ *\1|\z)|`[^`\n]+`/m.freeze
+    STATE = "jira.json"
+    DAYS = 7 # between looks at a site's projects
+    MERGED = 100
+    ALL = "*"
+
+    def self.load
+      state = State.load(STATE)
+      %w[known ignored scanned acli].map { |k| [k, state[k].is_a?(Hash) ? state[k] : {}] }.to_h
+    end
+
+    # Yields the state as it is now, then saves it: runs in parallel all learn.
+    def self.update
+      State.lock(STATE) do
+        state = load
+        yield(state).tap { State.save(STATE, state) }
+      end
+    end
+
+    # Adds {site => [project, ...]} to a repo or owner.
+    def self.learn(scope, found, scanned: false)
+      return if found.empty? && !scanned
+
+      fresh = update do |state|
+        state["scanned"][scope.downcase] = Time.now.utc.iso8601 if scanned
+        merge(state, scope.downcase, found)
+      end
+      Log.write("jira", "repo" => scope, "learned" => fresh) if fresh.any?
+    end
+
+    # Adds to `state` what is not ignored, and returns what was new.
+    def self.merge(state, scope, found)
+      known = state["known"][scope] || {}
+      fresh = found.map do |site, projects|
+        wanted = projects.reject { |p| ignored?(state, [scope], site, p) }
+        left = wanted - Array(known[site])
+        [site, left] if left.any? || (projects.empty? && !known.key?(site))
+      end.compact.to_h
+      fresh.each { |site, projects| known[site] = (Array(known[site]) + projects).sort }
+      state["known"][scope] = known if fresh.any?
+      fresh
+    end
+
+    # Said by hand, so it outranks an earlier `forget`.
+    def self.add(scope, site, projects)
+      fresh = update do |state|
+        ignored = state["ignored"][scope.downcase] || {}
+        ignored[site] = projects.empty? ? [] : Array(ignored[site]) - projects - [ALL]
+        merge(state, scope.downcase, site => projects)
+      end
+      Log.write("jira", "repo" => scope, "learned" => fresh) if fresh.any?
+    end
+
+    # Forgets projects, or the whole site, and does not learn them again.
+    def self.forget(scope, site, projects)
+      update do |state|
+        known = state["known"][scope.downcase] || {}
+        left = projects.empty? ? [] : Array(known[site]) - projects
+        left.empty? ? known.delete(site) : known[site] = left
+        state["known"].delete(scope.downcase) if known.empty?
+        ignored = state["ignored"][scope.downcase] ||= {}
+        ignored[site] = Array(ignored[site]) | (projects.empty? ? [ALL] : projects)
+      end
+    end
+
+    def self.ignored?(state, scopes, site, project)
+      scopes.any? { |s| !(Array(state["ignored"].dig(s, site)) & [ALL, project]).empty? }
+    end
+
+    # {site => [project, ...]} of the ticket URLs in a text. One in code is an example.
+    def self.urls(text)
+      text.gsub(CODE, "").scan(URL).group_by(&:first).map { |site, found| [site, found.map(&:last).uniq] }.to_h
+    end
+
+    # `scan`: whether the repo's merged PRs may be read, to learn from.
+    def initialize(repo, body, acli:, scan:)
+      @repo = repo.downcase
+      @cited = self.class.urls(body)
+      @acli = acli
+      @scan = scan
+    end
+
+    # The sites that have the key's project.
+    def sites(key)
+      project = key[/\A(.+)-/, 1]
+      found = known(project)
+      found = known(project) if found.empty? && scan
+      found = tied.select { |site| listed(site).include?(project) } if found.empty?
+      found.reject { |site| self.class.ignored?(state, scopes, site, project) }
+    end
+
+    # Reads acli's project list again, and the repo's merged PRs. Says what it could not do.
+    def refresh
+      state["acli"].delete(acli_site)
+      state["scanned"].delete(@repo)
+      failed = acli_site && listed(acli_site).empty?
+      [("acli is not logged in to JIRA (`acli jira auth login`), so no site's projects were listed" unless acli_site),
+       ("acli could not list the projects of #{acli_site}" if failed),
+       ("could not read the merged PRs of #{@repo}" if @scan && !scan)].compact
+    end
+
+    # false when acli is on the site and says that there is no such ticket.
+    def exists?(site, key)
+      return true unless acli_site == site
+
+      _, err, st = acli("jira", "workitem", "view", key, "--json")
+      st.nil? || st.success? || !err.match?(/not exist|not found|\b404\b/i)
+    end
+
+    private
+
+    def state
+      @state ||= self.class.load
+    end
+
+    def scopes
+      [@repo, @repo.split("/").first]
+    end
+
+    def evidence
+      [@cited, *scopes.map { |s| state["known"][s] || {} }]
+    end
+
+    def known(project)
+      evidence.flat_map { |sites| sites.select { |_, projects| projects.include?(project) }.keys }.uniq
+    end
+
+    def tied
+      evidence.flat_map(&:keys).uniq
+    end
+
+    def recent?(at)
+      at && Time.now - Time.parse(at) < DAYS * 86_400
+    rescue ArgumentError
+      false
+    end
+
+    # Once per repo, for a start: after that the PRs it applies to teach it.
+    # Merged PRs only: anyone can open one that says PROJ is at their site. Not a bot's:
+    # they quote other projects' release notes.
+    def scan
+      return if !@scan || state["scanned"][@repo]
+
+      @scan = false
+      prs = JSON.parse(CLI.gh("pr", "list", "-R", @repo, "--state", "merged", "--limit", MERGED.to_s, "--search", "browse in:body", "--json", "author,body"))
+      found = prs.reject { |pr| pr.dig("author", "is_bot") }.map { |pr| self.class.urls(pr["body"].to_s) }
+      self.class.learn(@repo, found.reduce({}) { |all, urls| all.merge(urls) { |_, a, b| a | b } }, scanned: true)
+      @state = nil
+      true
+    rescue TimedOut
+      raise
+    rescue UsageError, JSON::ParserError
+      nil # it is asked again next time
+    end
+
+    # The projects acli sees on a site, when that is the site it is logged in to.
+    def listed(site)
+      cached = state["acli"][site]
+      return cached["projects"] if cached && recent?(cached["at"])
+      return [] unless acli_site == site
+
+      out, _, st = acli("jira", "project", "list", "--paginate", "--json")
+      rows = JSON.parse(st&.success? ? out : "[]")
+      rows = rows["values"] || rows["projects"] if rows.is_a?(Hash)
+      projects = Array(rows).map { |r| r["key"] if r.is_a?(Hash) }.compact
+      return [] if projects.empty?
+
+      state["acli"][site] = { "at" => Time.now.utc.iso8601, "projects" => projects.sort }
+      self.class.update { |s| s["acli"][site] = state["acli"][site] }
+      projects
+    rescue JSON::ParserError
+      []
+    end
+
+    def acli_site
+      return @acli_site if defined?(@acli_site)
+
+      out, _, st = acli("jira", "auth", "status")
+      host = out[/[\w-]+\.atlassian\.net/] if st&.success?
+      @acli_site = host && "https://#{host}"
+    end
+
+    def acli(*args)
+      Steps.time("acli") { Steps.capture({}, @acli, *args) }
     rescue SystemCallError
-      nil # it is learned again next time
+      ["", "", nil]
     end
   end
 
@@ -1132,7 +1362,7 @@ module PrLinks
   class Linker
     attr_reader :warnings
 
-    def initialize(git:, base_repo:, head_repo:, base:, head:, trekr:, rq:, cache:, cops:)
+    def initialize(git:, base_repo:, head_repo:, base:, head:, trekr:, rq:, cache:, cops:, jira:)
       @git = git
       @base_repo = base_repo
       @head_repo = head_repo
@@ -1142,6 +1372,7 @@ module PrLinks
       @rq = rq
       @cache = cache
       @cops = cops
+      @jira = jira
       @changed = git.changed(base, head)
       @memo = {}
       @warnings = []
@@ -1341,6 +1572,14 @@ module PrLinks
         ref.query = m[0]
         refs << ref.apply(out)
       end
+      text.to_enum(:scan, Jira::PROSE).each do
+        m = Regexp.last_match
+        next if taken.any? { |r| r.cover?(m.begin(0)) } || !(out = ticket(m[0]))
+
+        ref = new_ref(site.start + m.begin(0), site.start + m.end(0), "ticket")
+        ref.query = m[0]
+        refs << ref.apply(out)
+      end
       refs.sort_by(&:start)
     end
 
@@ -1355,6 +1594,7 @@ module PrLinks
       return ["other", -> { left("not a path, constant or method name") }] if c.empty? || c.start_with?("-")
       return ["other", -> { left("holds spaces, and is not a file at head or base") }] if c.match?(/\s/)
       return ["cop", -> { @memo[[:cop, c]] ||= resolve_cop(c) }] if c.match?(Cops::NAME)
+      return ["ticket", -> { ticket(c) }] if c.match?(/\A#{Jira::KEY}\z/) && ticket(c)
       return ["constant", -> { resolve_constant(c.delete_prefix("::")) }] if c.match?(CONST)
       if (m = c.match(QUALIFIED))
         return ["owner_method", -> { resolve_qualified(m[1].delete_prefix("::"), m[2], m[3]) }]
@@ -1365,6 +1605,19 @@ module PrLinks
       return ["bare_method", -> { resolve_bare_ref(c, call) }] if c.match?(/\A#{IDENT}\z/) && c.match?(/\A[a-z_]/)
 
       ["other", -> { left("not a path, constant or method name") }]
+    end
+
+    # nil unless the key's project is known.
+    def ticket(key)
+      @memo.fetch([:ticket, key]) do
+        sites = @jira.sites(key)
+        cands = sites.map { |site| Candidate.new(url: "#{site}/browse/#{key}", tool: "jira") }
+        @memo[[:ticket, key]] =
+          if cands.size > 1 then ambiguous("#{key[/\A(.+)-/, 1]} is a project on #{cands.size} JIRA sites", cands)
+          elsif cands.any? && !@jira.exists?(sites.first, key) then unresolved("#{sites.first} has no ticket #{key}, or hides it")
+          elsif cands.any? then linked(cands.first)
+          end
+      end
     end
 
     # ---------- outcomes ----------
@@ -2265,13 +2518,15 @@ module PrLinks
       usage: pr_links [SOURCE] [options]
              pr_links cops [GEM[@VERSION] | DIR]... [--refresh]
              pr_links auto [on|report|off [OWNER[/REPO]]]
+             pr_links jira [SITE [PROJECT]... --for OWNER[/REPO] [--remove]]
+             pr_links jira --refresh [--for OWNER/REPO]
              pr_links log [-n N]
 
       Find the code references in a PR description (backticked paths, constants,
       Owner#method / Owner.method / Mod::fn names, bare method names, path:line
       tokens, RuboCop cops, and existing GitHub links), resolve each with trekr
       (Ruby) or rq (everything else), and link it to a permalink pinned at a
-      commit sha.
+      commit sha. JIRA tickets (PROJ-123) link to their site.
 
       Source (one of):
         PR                an open PR: its URL (https:// optional), OWNER/REPO#N, REPO#N, or N
@@ -2298,7 +2553,10 @@ module PrLinks
         -J, --ndjson      the same, one ref per line, then a summary line
         --explain         the text report shows every ref: shape, candidates, evidence
         --allow-unpushed  let --apply save links to a head commit no remote has
-        --refresh         (cops) rebuild indexes that are already cached
+        --refresh         (cops) rebuild indexes that are already cached; (jira) read
+                          acli's project list again, and a repo's merged PRs (--for)
+        --for OWNER[/REPO]  (jira) whose PRs mean these projects
+        --remove          (jira) forget them, or the whole site, and do not learn them again
         --timeout SECONDS give up after this long (exit 2) and stop what is running; default:
                           no limit. Nothing is applied, except that an edit already on its
                           way to GitHub may land. Snapshots and indexes finished by then
@@ -2315,6 +2573,15 @@ module PrLinks
       no docs page. Each gem version is indexed once and shared by every repo that
       uses it; `pr_links cops` indexes ahead of time the gems named, or those of the
       repos (directories) named, or of the current one.
+
+      JIRA: PROJ-123 links when PROJ is a project this repo is known to use, since UTF-8
+      looks like a ticket too. That comes from ticket URLs in the PR itself (remembered
+      on --apply) and in the repo's merged PRs (read once, the first time a PR has a key
+      it does not know; `pr_links jira --refresh --for OWNER/REPO` reads them again).
+      Once a site is known, acli, if logged in to it, lists the site's other projects
+      and checks that tickets exist. `pr_links jira acme.atlassian.net PROJ --for acme`
+      says so by hand, for a repo or for all of an owner's; without projects, acli lists
+      them. `pr_links jira` shows what is known. A project on two sites is ambiguous.
 
       Auto: in Claude Code, a hook runs this after `gh pr create` and after a
       `gh pr edit` that sets the body. `on` links the PR, `report` (the default) only
@@ -2353,17 +2620,20 @@ module PrLinks
         pr_links cops rubocop-rails@2.23.0 rubocop
         pr_links cops ~/code/widget ~/code/gadget
         pr_links auto on acme
+        pr_links jira acme.atlassian.net PROJ OPS --for acme/widget
+        pr_links jira --refresh --for acme/widget
         pr_links log -n 50 --json
 
-      Known checkouts: ~/.local/state/pr_links/checkouts.json, learned from each run on a PR.
+      Learned, in ~/.local/state/pr_links: checkouts.json (where repos are), from each run
+      on a PR, and jira.json. Both are safe to edit or delete.
 
-      Env: PR_LINKS_TREKR, PR_LINKS_RQ (the binaries), PR_LINKS_CACHE (cop indexes,
+      Env: PR_LINKS_TREKR, PR_LINKS_RQ, PR_LINKS_ACLI (the binaries), PR_LINKS_CACHE (cop indexes,
       and snapshots of commits no worktree has checked out, the last 6 per repo for 2
       days; default ~/.cache/pr_links), PR_LINKS_DEBUG=1 (a trace on an internal error),
       XDG_CONFIG_HOME, XDG_STATE_HOME.
     HELP
 
-    COMMANDS = %w[cops auto log hook].freeze
+    COMMANDS = %w[cops auto jira log hook].freeze
 
     def parse(argv)
       opts = {}
@@ -2378,6 +2648,8 @@ module PrLinks
         o.on("--allow-unpushed") { opts[:allow_unpushed] = true }
         o.on("--refresh") { opts[:refresh] = true }
         o.on("--timeout SECONDS", Float) { |v| opts[:timeout] = v }
+        o.on("--remove") { opts[:remove] = true }
+        o.on("--for SCOPE") { |v| opts[:for] = v }
         o.on("-n N", Integer) { |v| opts[:count] = v }
         o.on("-j", "--json") { opts[:format] = :json }
         o.on("-J", "--ndjson") { opts[:format] = :ndjson }
@@ -2389,11 +2661,12 @@ module PrLinks
         raise UsageError, "--timeout takes a number of seconds above 0" unless opts[:timeout].positive?
         raise UsageError, "--timeout does not go with `pr_links #{args.first}`" if (COMMANDS - ["cops"]).include?(args.first)
       end
+      raise UsageError, "--for and --remove go with `pr_links jira`" if (opts[:for] || opts[:remove]) && args.first != "jira"
+      raise UsageError, "--refresh goes with `pr_links cops` or `jira`" if opts[:refresh] && !%w[cops jira].include?(args.first)
       if COMMANDS.include?(args.first)
         opts[args.first.to_sym] = args.drop(1)
         return opts
       end
-      raise UsageError, "--refresh goes with `pr_links cops`" if opts[:refresh]
       raise UsageError, "-n goes with `pr_links log`" if opts[:count]
       raise UsageError, "one PR at a time: #{args.join(" ")}" if args.size > 1
 
@@ -2532,6 +2805,31 @@ module PrLinks
       conf["scopes"].sort.each { |k, v| stdout.puts "  #{k}: #{v}" }
     end
 
+    def jira(args, opts, stdout, stderr)
+      site, *projects = args
+      if opts[:refresh]
+        raise UsageError, "usage: pr_links jira --refresh [--for OWNER/REPO]" if site || opts[:remove] || (opts[:for] && !opts[:for].match?(Settings::SCOPE))
+
+        jira = Jira.new(opts[:for].to_s, "", acli: ENV.fetch("PR_LINKS_ACLI", "acli"), scan: opts[:for].to_s.include?("/"))
+        jira.refresh.each { |w| stderr.puts "pr_links: #{w}" }
+      elsif site || opts[:for] || opts[:remove]
+        base = site.to_s[%r{\A(?:https://)?([\w-]+(?:\.[\w-]+)+(?:/[\w.-]+)*?)(?:/browse)?/?\z}, 1]
+        raise UsageError, "usage: pr_links jira [SITE [PROJECT]... --for OWNER[/REPO] [--remove]]" unless base && opts[:for]&.match?(Settings::SCOPE)
+
+        bad = projects.reject { |p| p.match?(/\A[A-Z][A-Z0-9_]+\z/) }
+        raise UsageError, "not a project key: #{bad.join(" ")}" if bad.any?
+
+        Jira.public_send(opts[:remove] ? :forget : :add, opts[:for], "https://#{base}", projects)
+      end
+      state = Jira.load
+      return stdout.puts(JSON.generate(state)) if opts[:format]
+
+      stdout.puts "no JIRA projects known yet" if state["known"].empty?
+      state["known"].sort.each do |scope, sites|
+        sites.sort.each { |s, keys| stdout.puts "#{scope}: #{s} #{keys.join(" ")}#{" (+#{state["acli"][s]["projects"].size} listed by acli)" if state["acli"][s]}".rstrip }
+      end
+    end
+
     def log(opts, stdout)
       rows = Log.tail(opts[:count] || 20)
       case opts[:format]
@@ -2542,11 +2840,12 @@ module PrLinks
     end
 
     def log_line(r)
-      what = r["pr"] || (r["gem"] && [r["gem"], r["revision"]&.slice(0, 7) || r["version"]].compact.join(" ")) || Array(r["args"]).join(" ")
+      what = r["pr"] || r["repo"] || (r["gem"] && [r["gem"], r["revision"]&.slice(0, 7) || r["version"]].compact.join(" ")) || Array(r["args"]).join(" ")
       counts = r["counts"] && "#{r["counts"]["linked"]} linked, #{Array(r["review"]).size} to review"
       steps = r["steps"]&.map { |k, v| "#{k} #{v}" }&.join(", ")
       state = r["state"] && "#{"re" if r["refresh"] && r["state"] != "failed"}#{r["state"]}"
-      facts = [("applied" if r["applied"]), ("in #{r["checkout"]}" if r["checkout"]), counts, state, ("#{r["cops"]} cops" if r["cops"]), ("#{r["with_docs"]} with docs" if r["with_docs"]), r["skipped"]&.prepend("skipped: "),
+      learned = r["learned"]&.map { |site, keys| ["#{site}:", *keys].join(" ") }&.join(", ")
+      facts = [("learned #{learned}" if learned), ("applied" if r["applied"]), ("in #{r["checkout"]}" if r["checkout"]), counts, state, ("#{r["cops"]} cops" if r["cops"]), ("#{r["with_docs"]} with docs" if r["with_docs"]), r["skipped"]&.prepend("skipped: "),
                r["error"]&.prepend("error: "), ("#{r["seconds"]}s#{" (#{steps})" unless steps.to_s.empty?}" if r["seconds"])].compact.join(", ")
       "#{Time.parse(r["at"]).localtime.strftime("%Y-%m-%d %H:%M:%S %Z")}  #{(r["via"] || r["event"]).ljust(5)}  #{what}#{": " unless what.empty?}#{facts}"
     end
@@ -2559,9 +2858,10 @@ module PrLinks
         return 0
       end
       Steps.limit(opts[:timeout])
-      note["unlogged"] = true if opts[:log] || opts[:auto] || opts[:hook] # the hook logs the runs it makes
+      note["unlogged"] = true if %i[log auto jira hook].any? { |c| opts[c] } # the hook logs the runs it makes
       Hook.run(stdin, stdout) if opts[:hook]
       auto(opts[:auto], opts, stdout) if opts[:auto]
+      jira(opts[:jira], opts, stdout, stderr) if opts[:jira]
       log(opts, stdout) if opts[:log]
       return 0 if note["unlogged"]
 
@@ -2651,7 +2951,8 @@ module PrLinks
         git: git, base_repo: base_repo, head_repo: head_repo, base: base, head: head,
         trekr: Trekr.new(ENV.fetch("PR_LINKS_TREKR", "trekr")),
         rq: rq || Rq.new(ENV.fetch("PR_LINKS_RQ", "rq")),
-        cache: cache, cops: Cops::Store.new(File.join(cache, "cops"))
+        cache: cache, cops: Cops::Store.new(File.join(cache, "cops")),
+        jira: Jira.new(base_repo, body, acli: ENV.fetch("PR_LINKS_ACLI", "acli"), scan: !opts[:pr].nil?)
       )
       begin
         refs = linker.analyze(body)
@@ -2659,6 +2960,8 @@ module PrLinks
         Linker.prune(cache) # a run that timed out leaves snapshots too
       end
       out = bom + linker.rewrite(body, refs)
+      # Someone else's PR may name any site; one being applied to is the user's.
+      Jira.learn(base_repo, Jira.urls(body)) if opts[:apply]
 
       # A PR's shas come from GitHub, so they are pushed by definition.
       pushed = ->(s) { !opts[:body] || git.pushed?(s) }

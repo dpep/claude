@@ -76,7 +76,8 @@ class PrLinksMarkdownTest < Minitest::Test
 
   def test_inline_code_tags_and_attributes
     md = %(inside <code>lib/a.rb:3</code> <a href="lib/a.rb:3">x</a> <img src="lib/a.rb#L3"> tail\n)
-    assert_equal "inside | |x| | tail", prose(md)
+    assert_equal "inside | | | tail", prose(md)
+    assert_equal "in", prose(%(<a name="x">in\n))
   end
 
   def test_autolinks_and_bare_urls

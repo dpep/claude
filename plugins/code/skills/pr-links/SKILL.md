@@ -1,6 +1,6 @@
 ---
 name: pr-links
-description: Link the code references in a PR description — files, classes, methods, `path:line`, RuboCop cops — to pinned permalinks with the `pr_links` CLI, and configure or debug the hook that does it automatically after `gh pr create` / `gh pr edit`. Use for "link the references in this PR", "link the cops", "turn auto-linking on/off" (everywhere, or for one org or repo), "why did my PR description change", "why wasn't this linked", "prime / refresh the cop cache", or when a hook reports references left to settle.
+description: Link the code references in a PR description — files, classes, methods, `path:line`, RuboCop cops — to pinned permalinks, and JIRA tickets to their site, with the `pr_links` CLI, and configure or debug the hook that does it automatically after `gh pr create` / `gh pr edit`. Use for "link the references in this PR", "link the cops", "link the JIRA tickets", "turn auto-linking on/off" (everywhere, or for one org or repo), "why did my PR description change", "why wasn't this linked", "prime / refresh the cop cache", or when a hook reports references left to settle.
 allowed-tools: Bash(pr_links *)
 ---
 
@@ -69,6 +69,26 @@ projects on different versions sit side by side. It happens on first use;
 `--refresh` rebuilds (say, when docs for a new release have since appeared).
 Gems from a private source are not looked up: that would send their names to
 rubygems.org.
+
+## JIRA tickets
+
+`PROJ-123`, in backticks or prose, links when the repo is known to use project
+`PROJ`; anything else of that shape (`UTF-8`) is left alone. It learns from ticket
+URLs in each PR it applies to, and searches the repo's merged PRs once, at the
+first key it does not know. Once it knows the site,
+`acli` (if logged in there) supplies the site's other projects and checks that a
+ticket exists. `pr_links jira` shows what it knows.
+
+| `pr_links jira ...` | |
+|---|---|
+| `--refresh [--for acme/widget]` | read `acli`'s project list again, and that repo's merged PRs |
+| `SITE PROJ --for acme/widget` | add a project |
+| `SITE PROJ --for acme/widget --remove` | forget it for good; without `PROJ`, the whole site |
+
+If a ticket was not linked (a project new to the repo, say), write its full URL once, or run
+`pr_links jira acme.atlassian.net PROJ --for acme/widget`. `--for acme` covers all
+of an owner's repos, public ones included, so ask before using it: the links
+show the site's name.
 
 ## When something looks off
 
