@@ -8,7 +8,8 @@ require "tmpdir"
 
 module PrLinksHelper
   ROOT = File.expand_path("../..", __dir__)
-  # PR_LINKS_BIN runs the suite against another build (an old one, to see a new test fail).
+  # PR_LINKS_BIN runs the suite against another build (an old one, to see a new test fail):
+  # bin/pr_links in a `git worktree` of it, since the script needs its lib/.
   BIN = ENV["PR_LINKS_BIN"] || File.join(ROOT, "plugins/code/bin/pr_links")
   GOLD = YAML.load_file(File.join(__dir__, "gold.yml"))
   LINK = /\[((?:[^\[\]]|\[[^\]]*\])*)\]\(([^()\s]+)\)/.freeze
@@ -27,6 +28,7 @@ module PrLinksHelper
   }.freeze
   # Tests that load the script and call into it log there too, not to the user's log.
   ENV.update(ENV_VARS.slice("XDG_CONFIG_HOME", "XDG_STATE_HOME"))
+  load BIN
 
   # Each case's repo is cloned here on first use; offline after that.
   REPOS = File.join(STATE, "gold")

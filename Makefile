@@ -1,4 +1,4 @@
-.PHONY: build test test-pr_links fmt fmt-check lint check install uninstall clean
+.PHONY: build test test-pr_links fmt fmt-check lint check install install-pr_links uninstall clean
 
 # Skills are markdown and need no build. Some of them drive a small CLI;
 # those live in rust/ and land on PATH via `make install`.
@@ -36,6 +36,7 @@ test:
 	cd rust && cargo test --workspace
 	bash script/find-gem-test.sh
 	bash script/code-gc-test.sh
+	bash script/install-test.sh
 	claude plugin test plugins/quiet-mode
 
 # Not in `check`: its gold set clones public repos and expects a recent trekr.
@@ -54,13 +55,27 @@ lint:
 # The gate. Run before pushing.
 check: fmt-check lint test
 
-install: build
+# pr_links is a script and its lib/, so a copy is a directory with a link to the script in it.
+install-pr_links:
+	@mkdir -p "$(CLAUDE_BIN_DIR)"
+	@rm -rf "$(CLAUDE_BIN_DIR)/.pr_links"
+	@if [ -n "$(VOLATILE)" ]; then \
+	    mkdir -p "$(CLAUDE_BIN_DIR)/.pr_links/bin" && \
+	    cp "$(CURDIR)/plugins/code/bin/pr_links" "$(CLAUDE_BIN_DIR)/.pr_links/bin/" && \
+	    cp -R "$(CURDIR)/plugins/code/lib" "$(CLAUDE_BIN_DIR)/.pr_links/" && \
+	    ln -sf .pr_links/bin/pr_links "$(CLAUDE_BIN_DIR)/pr_links" && \
+	    printf 'copied %-11s (from a clone Claude Code replaces)\n' pr_links; \
+	else \
+	    ln -sf "$(CURDIR)/plugins/code/bin/pr_links" "$(CLAUDE_BIN_DIR)/pr_links" && \
+	    printf 'linked %-11s -> %s\n' pr_links plugins/code/bin/pr_links; \
+	fi
+
+install: build install-pr_links
 	@mkdir -p $(CLAUDE_BIN_DIR)
 	$(call install_bin,rust/target/release/find-skill,find-skill)
 	$(call install_bin,rust/target/release/statusbar,statusbar)
 	$(call install_bin,plugins/code/bin/find-gem,find-gem)
 	$(call install_bin,plugins/code/bin/code-gc,code-gc)
-	$(call install_bin,plugins/code/bin/pr_links,pr_links)
 	@command -v find-skill >/dev/null 2>&1 || { \
 	    echo ""; \
 	    echo "  ⚠️  $(CLAUDE_BIN_DIR) is not on PATH — add to your shell rc:"; \

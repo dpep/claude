@@ -3,7 +3,6 @@
 # JIRA tickets: which keys are tickets, where they link, and how projects are learned.
 
 require_relative "repos"
-load PrLinksHelper::BIN unless defined?(PrLinks::CLI)
 
 class PrLinksJiraTest < Minitest::Test
   include PrLinksHelper

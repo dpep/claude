@@ -272,7 +272,6 @@ class PrLinksFixesTest < Minitest::Test
     end
     assert_match(/^Exit codes:\n  0 .*\n  1 .*\n(.*\n)*?  2 /, out)
     assert_match(/HEAD~/, out)
-    load BIN unless defined?(PrLinks::CLI)
     examples = out[/^Examples:\n((?:  .*\n)+)/, 1].lines
     refute_empty examples
     examples.each { |l| PrLinks::CLI.parse(l[/pr_links.*/].split.drop(1)) }

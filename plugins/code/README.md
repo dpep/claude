@@ -18,7 +18,7 @@ Programming workflow & code-navigation skills. The `rq` and `gqls` skills drive 
   `pr-links`.
 - **pr-links** — link the code references in a PR description (files, names,
   `path:line`, RuboCop cops) to pinned permalinks, and JIRA tickets to their site. Drives `pr_links`, a Ruby
-  (stdlib-only) script in `bin/` that resolves names with `trekr` (Ruby) or `rq`
+  (stdlib-only) script in `bin/`, with its code in `lib/pr_links/`, that resolves names with `trekr` (Ruby) or `rq`
   (other languages) when they are installed. A hook runs it after `gh pr create`
   and after a `gh pr edit` that sets the body. By default it only reports;
   `pr_links auto on` lets it edit your PRs, everywhere or for one owner or repo,
