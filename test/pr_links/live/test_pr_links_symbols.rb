@@ -66,7 +66,7 @@ class PrLinksSymbolsTest < Minitest::Test
       File.write(body, "`Widget::Local#here`\n")
       args = ["--body", body, "-C", Repos.widget, "--head", "local"]
       doc = JSON.parse(Open3.capture3(ENV_VARS, BIN, *args, "--json")[0])
-      assert_equal false, doc["head_pushed"]
+      assert_equal false, doc["head"]["pushed"]
       assert_equal 1, doc["summary"]["exit"]
       _, err, st = Open3.capture3(ENV_VARS, BIN, *args, "--apply")
       assert_equal 1, st.exitstatus
@@ -93,7 +93,7 @@ class PrLinksSymbolsTest < Minitest::Test
 
   def test_json_shape
     doc = json("`Widget::Added#fresh` [`price`](https://github.com/acme/widget/blob/main/lib/widget.rb#L19)\n")
-    assert_equal %w[base head head_pushed refs summary], doc.keys
+    assert_equal %w[base head refs summary], doc.keys
     assert_equal %w[sha short repo from pushed], doc["base"].keys
     assert_equal %w[span shape query status cause reason where candidates chosen existing], doc["refs"][0].keys
     assert_equal %w[line col text], doc["refs"][0]["span"].keys
