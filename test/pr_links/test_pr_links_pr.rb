@@ -290,6 +290,28 @@ class PrLinksPrTest < Minitest::Test
     assert_equal 1, Dir.glob(File.join(cache, "acme__widget/*")).size, "answered again from a snapshot"
   end
 
+  def test_a_run_beaten_to_a_snapshot_uses_it
+    git = File.join(@dir, "git")
+    File.write(git, <<~SH)
+      #!/bin/sh
+      PATH="#{ENV["PATH"]}"
+      git "$@" || exit
+      [ "$3 $4" = "checkout -q" ] && cp -R "$2" "${2%.tmp*}"
+      exit 0
+    SH
+    File.chmod(0o755, git)
+    copy = File.join(@dir, "copy")
+    Repos.git(@dir, "clone", "-q", "--no-local", @repo, copy)
+    File.write(File.join(copy, "scratch.rb"), "")
+    assert_equal [Repos.git(copy, "rev-parse", "feature")], snapshots_after("--repo", "acme/widget", "-C", copy)
+  end
+
+  # Entries whose `if` both match a command would edit the PR at the same time.
+  def test_one_hook_handles_a_command
+    hooks = JSON.parse(File.read(File.expand_path("../hooks/hooks.json", File.dirname(BIN))))
+    assert_equal 1, JSON.generate(hooks["hooks"]["PostToolUse"]).scan("pr_links hook").size
+  end
+
   def test_unknown_pr_exits_2
     _, err, st = run_bin("widget#8")
     assert_equal 2, st
