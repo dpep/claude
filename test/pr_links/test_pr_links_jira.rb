@@ -139,6 +139,12 @@ class PrLinksJiraTest < Minitest::Test
     assert_equal 1, read("acli.log").scan("project list").size
   end
 
+  def test_a_project_list_that_fails_once_is_asked_for_again
+    know
+    write("acli", ACLI.sub('"jira project list"*) ', '"jira project list"*) [ -f "$STUB/failed" ] || { touch "$STUB/failed"; exit 1; }; '))
+    assert_equal "[OPS-1](#{SITE}/browse/OPS-1)\n", link("OPS-1\n", env: with_acli)[0]
+  end
+
   def test_acli_catches_a_ticket_that_does_not_exist
     know("PROJ")
     out, err = link("PROJ-1 PROJ-99\n", env: with_acli)

@@ -1054,7 +1054,9 @@ module PrLinks
       return cached["projects"] if cached && recent?(cached["at"])
       return [] unless acli_site == site
 
-      out, _, st = acli("jira", "project", "list", "--paginate", "--json")
+      list = -> { acli("jira", "project", "list", "--paginate", "--json") }
+      out, _, st = list.call
+      out, _, st = list.call unless st.nil? || st.success? # now and then it fails for no reason
       rows = JSON.parse(st&.success? ? out : "[]")
       rows = rows["values"] || rows["projects"] if rows.is_a?(Hash)
       projects = Array(rows).map { |r| r["key"] if r.is_a?(Hash) }.compact
@@ -1468,6 +1470,8 @@ module PrLinks
         raise UsageError, "cannot check out #{sha[0, 7]}: #{err.strip}" unless st.success?
       end
       File.rename(tmp, dir)
+    rescue Errno::ENOTEMPTY, Errno::EEXIST
+      nil # another run made it first
     ensure
       FileUtils.rm_rf(tmp)
     end
