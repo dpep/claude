@@ -10,7 +10,7 @@
 # Offline once the clones exist (see PrLinksHelper#clone_for).
 # UPDATE_GOLDEN=1 rewrites expected/*.md.
 
-require_relative "helper"
+require_relative "../helper"
 
 class PrLinksGoldTest < Minitest::Test
   include PrLinksHelper
@@ -48,11 +48,11 @@ class PrLinksGoldTest < Minitest::Test
       meta = fixture(name)
       original = meta["body"]
       out, err, status = pr_links(name, meta.merge("body" => strip(original)))
-      expected_file = File.join(__dir__, "expected", "#{name}.md")
+      expected_file = File.join(__dir__, "../expected", "#{name}.md")
       if ENV["UPDATE_GOLDEN"]
         File.write(expected_file, out)
       else
-        assert_equal File.read(expected_file), out, "output drifted from expected/#{name}.md (UPDATE_GOLDEN=1)"
+        assert_equal File.read(expected_file), out, "output drifted from expected/#{name}.md (UPDATE_GOLDEN=1)\n#{err}"
       end
 
       wrong = (case_["wrong"] || {}).keys

@@ -35,7 +35,6 @@ class PrLinksJiraTest < Minitest::Test
     repo = Repos.widget
     write("gh", GH)
     write("acli", ACLI)
-    File.chmod(0o755, File.join(@dir, "gh"), File.join(@dir, "acli"))
     write("merged", "")
     write("meta.json", JSON.generate("baseRefOid" => Repos.git(repo, "rev-parse", "origin/main"), "headRefOid" => Repos.git(repo, "rev-parse", "feature"),
                                      "headRepository" => { "name" => "widget" }, "headRepositoryOwner" => { "login" => "someone" }))
@@ -47,6 +46,8 @@ class PrLinksJiraTest < Minitest::Test
   end
 
   def write(name, text)
+    return script(File.join(@dir, name), text) if %w[gh acli].include?(name)
+
     File.write(File.join(@dir, name), text)
   end
 

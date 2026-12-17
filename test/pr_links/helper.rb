@@ -5,6 +5,8 @@ require "json"
 require "yaml"
 require "open3"
 require "tmpdir"
+require "digest"
+require "fileutils"
 
 module PrLinksHelper
   ROOT = File.expand_path("../..", __dir__)
@@ -16,6 +18,32 @@ module PrLinksHelper
   # Snapshots, indexes and clones persist here between runs, apart from the user's. Not in
   # $TMPDIR: macOS deletes old files there and leaves the directories, so a clone breaks.
   STATE = File.expand_path("~/.cache/pr_links-test")
+
+  # An executable at `path`. macOS checks a new file on its first run, so each text is
+  # written once, beside the clones, and linked to.
+  def self.script(path, text)
+    kept = File.join(STATE, "stubs", Digest::SHA256.hexdigest(text))
+    unless File.exist?(kept)
+      FileUtils.mkdir_p(File.dirname(kept))
+      tmp = "#{kept}.#{Process.pid}"
+      File.write(tmp, text)
+      File.chmod(0o755, tmp)
+      File.rename(tmp, kept)
+    end
+    FileUtils.rm_f(path)
+    File.symlink(kept, path)
+    path
+  end
+
+  def script(path, text)
+    PrLinksHelper.script(path, text)
+  end
+
+  # live/ runs the real trekr and rq. Here they are stand-ins that know of nothing, so these
+  # tests are the same on a machine without them: refs resolve by git alone.
+  LIVE = ENV["PR_LINKS_LIVE"] == "1"
+  FileUtils.mkdir_p(STATE)
+  NO_TOOL = script(File.join(STATE, "no-tool"), "#!/bin/sh\necho '[]'\n")
   ENV_VARS = {
     "PR_LINKS_CACHE" => File.join(STATE, "snapshots"),
     "TREKR_DB" => File.join(STATE, "trekr.db"),
@@ -24,7 +52,8 @@ module PrLinksHelper
     "XDG_CONFIG_HOME" => File.join(STATE, "config"),
     "XDG_STATE_HOME" => File.join(STATE, "state"),
     "PR_LINKS_ACLI" => "/nonexistent/acli", # never the user's JIRA
-    "PR_LINKS_TREKR" => ENV.fetch("PR_LINKS_TREKR", "trekr")
+    "PR_LINKS_TREKR" => LIVE ? ENV.fetch("PR_LINKS_TREKR", "trekr") : NO_TOOL,
+    "PR_LINKS_RQ" => LIVE ? "rq" : NO_TOOL
   }.freeze
   # Tests that load the script and call into it log there too, not to the user's log.
   ENV.update(ENV_VARS.slice("XDG_CONFIG_HOME", "XDG_STATE_HOME"))
@@ -68,8 +97,10 @@ module PrLinksHelper
     Dir.mktmpdir do |d|
       path = File.join(d, "pr.json")
       File.write(path, JSON.generate(meta))
-      out, err, st = Open3.capture3(ENV_VARS, BIN, "--repo", c["repo"], "--pr-json", path,
-                                    "-C", clone_for(name))
+      args = ["--repo", c["repo"], "--pr-json", path, "-C", clone_for(name)]
+      out, err, st = Open3.capture3(ENV_VARS, BIN, *args)
+      # pr_links says to rerun when rq has not finished its first index of a commit.
+      out, err, st = Open3.capture3(ENV_VARS, BIN, *args) if err.include?("still warming")
       [out, err, st.exitstatus]
     end
   end

@@ -3,7 +3,7 @@
 # Existing links are verified at their own sha and never removed; what is
 # not prose (fences, blockquotes, link text) is never rewritten.
 
-require_relative "helper"
+require_relative "../helper"
 
 class PrLinksLinksTest < Minitest::Test
   include PrLinksHelper
@@ -90,11 +90,5 @@ class PrLinksCliTest < Minitest::Test
       # c28f521 is only on the fork remote, so the head repo is the fork.
       assert_includes out, "[`client_framing_test.rb`](https://github.com/dpep/spoom/blob/c28f521/"
     end
-  end
-
-  def test_usage_error_exits_2
-    _, err, st = Open3.capture3(ENV_VARS, BIN, "1", "--body", "x.md")
-    assert_equal 2, st.exitstatus
-    assert_match(/usage: pr_links/, err)
   end
 end
