@@ -1,8 +1,8 @@
 # dpep/claude
 
 A [Claude Code](https://claude.com/claude-code) plugin marketplace: code
-navigation, a bench of opinionated agents, a status line, news for agents, and
-a couple of small conveniences.
+navigation, Ruby code intelligence, a bench of opinionated agents, a status
+line, news for agents, and a couple of small conveniences.
 
 ```
 /plugin marketplace add dpep/claude
@@ -88,6 +88,18 @@ brew install dpep/tools/inkling   # or: cargo install inkling-dev
 ```
 
 See [its README](plugins/inkling/README.md).
+
+### `trekr`
+
+Ruby code intelligence: which method a call actually runs, which callers can
+really reach a method, and what looks unused. A skill and an LSP server, both
+backed by the `trekr` CLI:
+
+```sh
+brew install dpep/tools/trekr   # or: cargo install trekr
+```
+
+See [its README](plugins/trekr/README.md).
 
 ### `datasets`
 

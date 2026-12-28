@@ -1,0 +1,11 @@
+{
+  "name": "trekr",
+  "version": "0.20.0",
+  "description": "Ruby code intelligence via trekr (github.com/dpep/trekr). Teaches Claude to ask what a position in Ruby actually means and which call sites can really reach a method — receiver-narrowed references tiered confirmed/possible/excluded, constant resolution up Ruby's own lookup ladder, ancestor chains, and file outlines. Ships an LSP server so goToDefinition and findReferences answer from the same engine.",
+  "author": {
+    "name": "Daniel Pepper",
+    "url": "https://github.com/dpep"
+  },
+  "homepage": "https://github.com/dpep/claude/tree/main/plugins/trekr",
+  "license": "MIT"
+}

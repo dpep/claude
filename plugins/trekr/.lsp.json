@@ -1,0 +1,24 @@
+{
+  "trekr": {
+    "command": "trekr",
+    "args": [
+      "--lsp"
+    ],
+    "extensionToLanguage": {
+      ".rb": "ruby",
+      ".rake": "ruby",
+      ".ru": "ruby",
+      ".gemspec": "ruby",
+      ".rbi": "ruby",
+      ".jbuilder": "ruby",
+      ".erb": "erb",
+      ".haml": "haml",
+      ".rabl": "ruby"
+    },
+    "startupTimeout": 5000,
+    "diagnostics": true,
+    "initializationOptions": {
+      "unresolved": "peek"
+    }
+  }
+}
