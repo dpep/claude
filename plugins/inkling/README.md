@@ -8,7 +8,7 @@ a review lands, someone replies: one line arrives in the session, mid-turn.
 inkling: github.com/owner/repo#12 | checks pending → failure: lint (job 1234567890)
 ```
 
-This plugin is four hooks and a skill that wire sessions to the
+This plugin is a set of hooks and a skill that wire sessions to the
 [`inkling`](https://github.com/dpep/inkling) CLI. macOS and Linux.
 
 ## Install
@@ -22,8 +22,9 @@ brew install dpep/tools/inkling   # or: cargo install inkling-dev
 /plugin install inkling@dpep
 ```
 
-`inkling` must be on `PATH`. Without it the hooks do nothing, and SessionStart
-says so once.
+`inkling` must be on `PATH`. Without it the hooks do nothing, and the
+[`tools`](../tools/README.md) plugin, which comes with this one, says so. It can
+also install and upgrade `inkling` for you.
 
 Each source uses a tool you probably already have, with no config file:
 

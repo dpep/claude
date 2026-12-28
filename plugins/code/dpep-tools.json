@@ -1,0 +1,16 @@
+{
+  "tools": [
+    {
+      "bin": "rq",
+      "formula": "rq",
+      "crate": "reference-query",
+      "without": "the rq skill can't find definitions"
+    },
+    {
+      "bin": "gqls",
+      "formula": "gqls",
+      "crate": "gqls-cli",
+      "without": "the gqls skill can't search schemas"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v ruby >/dev/null 2>&1 && \"${CLAUDE_PLUGIN_ROOT}/bin/dpep-tools\" hook || true",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

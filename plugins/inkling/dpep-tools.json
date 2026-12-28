@@ -1,0 +1,10 @@
+{
+  "tools": [
+    {
+      "bin": "inkling",
+      "formula": "inkling",
+      "crate": "inkling-dev",
+      "without": "inkling's hooks do nothing: no watches, no pushed news"
+    }
+  ]
+}

@@ -23,3 +23,4 @@ jobs:
         with:
           ruby-version: ${{ matrix.ruby }}
       - run: make test-pr_links
+      - run: make test-tools

@@ -1,0 +1,19 @@
+{
+  "name": "tools",
+  "version": "0.1.0",
+  "description": "Looks after the command-line tools that other dpep plugins need: says when one is missing or not on PATH, and, if you turn it on, installs and upgrades them with Homebrew in the background.",
+  "author": {
+    "name": "Daniel Pepper",
+    "url": "https://github.com/dpep"
+  },
+  "homepage": "https://github.com/dpep/claude/tree/main/plugins/tools",
+  "license": "MIT",
+  "userConfig": {
+    "auto_install": {
+      "type": "boolean",
+      "title": "Install and upgrade tools automatically",
+      "description": "Let this plugin run brew install and brew upgrade in the background for the tools your dpep plugins need. Off: it only tells you what is missing.",
+      "default": false
+    }
+  }
+}

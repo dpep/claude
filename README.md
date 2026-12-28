@@ -109,6 +109,12 @@ use it. Slash commands and a skill to create, list, search and show them.
 
 Nothing to build — the plugin is the whole thing.
 
+### `tools`
+
+Checks that the CLIs the other plugins need are installed and on your `PATH`,
+and can install and upgrade them for you if you turn that on. It comes with the
+plugins that use it; see [its README](plugins/tools/README.md).
+
 ## Building
 
 The `make install` above is one of several targets. They all run from the repo

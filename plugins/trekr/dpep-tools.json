@@ -1,0 +1,10 @@
+{
+  "tools": [
+    {
+      "bin": "trekr",
+      "formula": "trekr",
+      "crate": "trekr",
+      "without": "the trekr skill and LSP server have nothing to run"
+    }
+  ]
+}

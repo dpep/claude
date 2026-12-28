@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # SessionStart hook — report which of this plugin's CLIs aren't callable.
 #
-# Most skills here are pure instructions, but four drive a binary. A skill
+# rq and gqls are declared in dpep-tools.json instead, for the tools plugin.
+#
+# Most skills here are pure instructions, but some drive a binary. A skill
 # whose CLI is missing doesn't fail loudly: Claude reads the skill, runs the
 # command, gets "not found", and falls back to grep — quietly worse, with
 # nothing telling the user why. This says so once per session.
@@ -12,13 +14,8 @@
 
 set -u
 
-# Each entry: binary|what it's for|how to get it. The remedy differs by tool —
-# two ship from their own repos, one builds from this one, one is a script
-# sitting in this plugin — so a single "run make install" line would be wrong
-# for three of the four.
+# Each entry: binary|what it's for|how to get it.
 tools=(
-  "rq|find a definition by name|brew install dpep/tools/rq   (or: cargo install reference-query)"
-  "gqls|search a GraphQL schema|brew install dpep/tools/gqls   (or: cargo install gqls-cli)"
   "find-skill|locate where a skill is defined|make -C ~/.claude/plugins/marketplaces/dpep install"
 )
 
@@ -65,7 +62,7 @@ total=$(( ${#tools[@]} + 1 ))
 # it can't run.
 system_message=""
 if [[ $count -eq $total ]]; then
-    system_message="⚠️  None of the code plugin's CLIs are on PATH, so its rq/gqls/find-skill/find-gem skills can't run. Ask Claude to install them, or see the plugin README."
+    system_message="⚠️  The code plugin's find-skill and find-gem are not on PATH, so their skills can't run. Ask Claude to install them, or see the plugin README."
 fi
 
 cat <<EOF

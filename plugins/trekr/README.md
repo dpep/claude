@@ -22,8 +22,10 @@ brew install dpep/tools/trekr   # or: cargo install trekr
 Then start a new session. There is nothing to index by hand: the first question
 in a checkout does it.
 
-`trekr` must be on `PATH`. The plugin doesn't install or upgrade it; if it's
-missing, you get a message at session start.
+`trekr` must be on `PATH`; if it's missing, you get a message at session start.
+To have it installed and upgraded for you, turn on **Install and upgrade tools
+automatically** in `/config`. That setting belongs to the
+[`tools`](../tools/README.md) plugin, which comes with this one.
 
 If you use the `ruby-lsp` plugin, disable it. Claude Code sends each file
 extension to one server, so only one of the two answers for `.rb`.

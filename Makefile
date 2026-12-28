@@ -1,4 +1,4 @@
-.PHONY: build test test-pr_links test-pr_links-live fmt fmt-check lint check install install-pr_links uninstall clean
+.PHONY: build test test-tools test-pr_links test-pr_links-live fmt fmt-check lint check install install-pr_links uninstall clean
 
 # Skills are markdown and need no build. Some of them drive a small CLI;
 # those live in rust/ and land on PATH via `make install`.
@@ -39,7 +39,11 @@ test:
 	bash script/code-gc-test.sh
 	bash script/install-test.sh
 	bash script/pr_links-test.sh
+	$(MAKE) test-tools
 	claude plugin test plugins/quiet-mode
+
+test-tools:
+	ruby -w test/tools/test_dpep_tools.rb
 
 test-pr_links:
 	bash script/pr_links-test.sh

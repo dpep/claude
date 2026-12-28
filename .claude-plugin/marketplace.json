@@ -39,6 +39,11 @@
       "name": "trekr",
       "source": "./plugins/trekr",
       "description": "Ruby code intelligence via trekr (github.com/dpep/trekr) — what a call site actually runs, and which callers can really reach a method, tiered by receiver rather than listed by name. Skill plus an LSP server."
+    },
+    {
+      "name": "tools",
+      "source": "./plugins/tools",
+      "description": "Looks after the command-line tools the other plugins need: says when one is missing or not on PATH and, if you turn it on, installs and upgrades them with Homebrew in the background."
     }
   ]
 }
