@@ -7,7 +7,7 @@ require_relative "helper"
 # Commits are dated and authored fixed, so their shas are stable and pr_links's
 # snapshot cache stays warm between runs. Bump VERSION when a builder changes.
 module Repos
-  VERSION = 1
+  VERSION = 2
   DIR = File.join(PrLinksHelper::STATE, "repos-v#{VERSION}")
   GIT_ENV = {
     "GIT_DIR" => nil, "GIT_WORK_TREE" => nil, "GIT_INDEX_FILE" => nil,
