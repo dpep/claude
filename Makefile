@@ -1,4 +1,4 @@
-.PHONY: build test test-tools test-pr_links test-pr_links-live fmt fmt-check lint check install install-pr_links uninstall clean
+.PHONY: build test test-tools test-pr_links test-pr_links-live test-pr_links-contract fmt fmt-check lint check install install-pr_links uninstall clean
 
 # Skills are markdown and need no build. Some of them drive a small CLI;
 # those live in rust/ and land on PATH via `make install`.
@@ -51,6 +51,10 @@ test-pr_links:
 # Not in `check`: clones public repos and expects a recent trekr. Run before releasing pr_links.
 test-pr_links-live:
 	bash script/pr_links-test.sh --live
+
+# The live tests that clone nothing: what pr_links reads of trekr and rq is still what they say.
+test-pr_links-contract:
+	bash script/pr_links-test.sh --live -n '/^PrLinks(Contract|Symbols)Test#/'
 
 fmt:
 	cd rust && cargo fmt --all

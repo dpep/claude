@@ -93,7 +93,7 @@ record() {
   fi
   [ -z "${CLAUDECODE:-}" ] || caller=claude-code
   {
-    mkdir -p "$(dirname "$usage_log")" &&
+    mkdir -p "${usage_log%/*}" &&
       printf '{"at":%s,"command":"%s","outcome":"%s","caller":"%s"}\n' \
         "$(date +%s)" "$command" "$ended" "$caller" >>"$usage_log"
   } 2>/dev/null || true

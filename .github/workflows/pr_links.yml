@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  # A release of trekr or rq can change what pr_links reads with no push here.
+  schedule:
+    - cron: "17 13 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,3 +28,31 @@ jobs:
           ruby-version: ${{ matrix.ruby }}
       - run: make test-pr_links
       - run: make test-tools
+      - run: bash script/find-gem-test.sh
+
+  # pr_links against the newest trekr and rq on crates.io.
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - id: newest
+        run: |
+          for crate in trekr reference-query; do
+            version=$(curl -fsS -A dpep-claude-ci "https://crates.io/api/v1/crates/$crate" | jq -er .crate.max_stable_version)
+            echo "$crate=$version" >> "$GITHUB_OUTPUT"
+          done
+      - id: tools
+        uses: actions/cache@v4
+        with:
+          path: ~/tools
+          key: tools-${{ runner.os }}-trekr-${{ steps.newest.outputs.trekr }}-rq-${{ steps.newest.outputs.reference-query }}
+      - if: steps.tools.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable install --locked --root ~/tools trekr@${{ steps.newest.outputs.trekr }} reference-query@${{ steps.newest.outputs.reference-query }}
+      - run: echo "$HOME/tools/bin" >> "$GITHUB_PATH"
+      - run: trekr --version && rq --version
+      - run: make test-pr_links-contract
