@@ -28,10 +28,11 @@ public edit, so run it on the user's own PRs, or when they ask.
 It links only what it is sure of. For the rest (`--json` lists them):
 
 - `ambiguous`: pick a candidate, or write the ref more precisely. A plain word
-  (`price`) is never linked on its own; `price()` or `Item#price` is.
+  (`price`) is never linked on its own; `price()` or `Item#price` is. Nor is a
+  class that shares a core or gem name (`Set`); `Widget::Set` is.
 - `unresolved`: `external` is a dependency, so link its source by hand at the
   version the lockfile resolves; `not_found`; `tool_missing` (install `trekr`
-  for Ruby, `rq` for the rest); `warming` (rerun); `fetch_failed` (a gem's cops
+  for Ruby, `rq` for the rest, or upgrade what the reason names); `warming` (rerun); `fetch_failed` (a gem's cops
   could not be looked up).
 - `existing_wrong` is fixed when it is sure; `existing_stale` is a sha the clone
   lacks; `existing_unpinned` is a branch link: pin it.
