@@ -109,6 +109,12 @@ class PrLinksSymbolsTest < Minitest::Test
     assert_equal ["Enumerable.html#method-i-map", "IO.html#method-c-read", "Class.html#method-i-new", "IPAddr.html#method-c-new", nil], urls
   end
 
+  def test_a_class_of_the_repo_that_shares_a_core_name_is_not_assumed
+    doc = json("`Set` `Set#size` `Set#polish` `Set#inspect` `Chores::Set` `Broom`\n", dir: Repos.chores)
+    assert_equal ["ambiguous", "https://docs.ruby-lang.org", "https://github.com", "ambiguous", "https://github.com", "https://github.com"],
+                 (doc["refs"].map { |r| r["chosen"] ? r["chosen"]["url"][%r{\Ahttps://[^/]+}] : r["status"] })
+  end
+
   # trekr reads them; rq answers that they hold nothing.
   def test_a_method_in_a_rake_task_or_a_gemspec_is_found
     doc = json("`sweep_up` and `version_of`\n", dir: Repos.chores)

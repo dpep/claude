@@ -411,6 +411,9 @@ module PrLinks
       cands = sites.map { |s| cand(side, s["path"], s["line"], tool: "trekr", owner: s["fqn"]) }
       return ambiguous("#{name} matches #{fqns.size} constants", cands) if fqns.size > 1
       return ambiguous("#{fqns.first} is defined in #{sites.size} places", cands) if sites.size > 1
+      if fqns.first != name && (d = @trekr.card(dir, name)&.dig("definition", 0))
+        return ambiguous("#{name} could be #{fqns.first}, or the #{name} from outside the repo", [*cands, outside_cand(d, "trekr")])
+      end
 
       s = sites.first
       place(side, s["path"], s["line"], name: name.split("::").last, tool: "trekr", owner: s["fqn"])
@@ -418,8 +421,8 @@ module PrLinks
 
     def ruby_method(owner, sep, name, side)
       dir = snapshot(side)
-      owners = constant_sites(dir, owner).map { |s| s["fqn"] }.uniq
-      owners = [owner] if owners.empty?
+      # The repo's own classes of that name, and what the name means outside them.
+      owners = constant_sites(dir, owner).map { |s| s["fqn"] } | [owner]
       defs = []
       cands = []
       owners.each do |fqn|

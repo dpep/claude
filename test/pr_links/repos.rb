@@ -179,6 +179,7 @@ module Repos
       write(d, {
               "lib/tasks/sweep.rake" => "def sweep_up\n  1\nend\n",
               "chores.gemspec" => "def version_of(x)\n  x\nend\n",
+              "lib/chores/set.rb" => "module Chores\n  class Set\n    def polish\n      1\n    end\n  end\n\n  class Broom\n  end\nend\n",
               "run.sh" => "sweep_all() { :; }\n"
             })
       git(d, "update-ref", "refs/remotes/origin/p", commit(d, "p"))
