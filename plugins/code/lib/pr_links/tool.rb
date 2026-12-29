@@ -19,6 +19,11 @@ module PrLinks
       end
     end
 
+    # Why its answers cannot be used.
+    def trouble
+      @trouble || "#{name} not found"
+    end
+
     # How the report names it: the tool, and the binary when it is not the default.
     def name
       @bin == tool ? tool : "#{tool} (#{@bin})"
@@ -47,14 +52,28 @@ module PrLinks
       end
     end
 
+    # rq answers a miss with an object whose status says why.
     def rows(dir, *args)
-      v = call(dir, *args).first
-      v.is_a?(Array) ? v : []
+      read(dir, *args) { |v| v.is_a?(Hash) && v["status"] ? [] : (v if v.is_a?(Array)) } || []
     end
 
     def answer(dir, *args)
+      read(dir, *args) { |v| v if v.is_a?(Hash) }
+    end
+
+    private
+
+    # What the block takes from an answer, or nil when there is none. One it takes nothing from
+    # ends the tool's use: read as empty, it would say that code which exists does not.
+    def read(dir, *args)
       v = call(dir, *args).first
-      v.is_a?(Hash) ? v : nil
+      return if v.nil?
+
+      yield(v) || begin
+        @ok = false
+        @trouble = "#{name} answers `#{args.join(" ")}` in a form pr_links does not know (upgrade #{tool}, or the code plugin)"
+        nil
+      end
     end
   end
 
@@ -64,7 +83,7 @@ module PrLinks
     end
 
     def refs(dir, name)
-      Array(answer(dir, "--refs", name, "--json")&.fetch("references", nil))
+      read(dir, "--refs", name, "--json") { |v| v["references"] if v.is_a?(Hash) } || []
     end
 
     def symbols(dir, path)
@@ -90,9 +109,9 @@ module PrLinks
   class Rq < Tool
     # [rows, warming]: exit 2 or a `warming` row means the index was still being built.
     def query(dir, q)
-      v, st = call(dir, q, "--json", "-l", "0", "--wait", "2m")
-      rows = v.is_a?(Array) ? v : []
-      [rows, st == 2 || rows.any? { |r| r["warming"] || r["provisional"] }]
+      args = [dir, q, "--json", "-l", "0", "--wait", "2m"]
+      rows = rows(*args)
+      [rows, call(*args).last == 2 || rows.any? { |r| r["warming"] || r["provisional"] }]
     end
 
     def symbols(dir, path)

@@ -204,7 +204,7 @@ class PrLinksPrTest < Minitest::Test
     script(trekr, <<~SH)
       #!/bin/sh
       [ "$PWD" = "#{File.realpath(@dir)}/copy" ] && echo "# edit" >> lib/widget/added.rb
-      echo '[]'
+      exec #{NO_TREKR} "$@"
     SH
     self.body = NEEDS_CODE
     cache = File.join(@dir, "cache")

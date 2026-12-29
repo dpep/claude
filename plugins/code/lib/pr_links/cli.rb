@@ -306,12 +306,12 @@ module PrLinks
 
       sides = target.sides
       missing = linker.tools_missing
-      warnings.concat(missing.map { |t| "#{t} not found: refs that need it are unresolved (PR_LINKS_TREKR, PR_LINKS_RQ name the binaries)" })
+      warnings.concat(missing.map { |t| "#{t.trouble}: refs that need it are unresolved (PR_LINKS_TREKR, PR_LINKS_RQ name the binaries)" })
       code = refs.any? { |r| REVIEW.include?(r.status) } || sides.values.any? { |s| !s["pushed"] } ? 1 : 0
       note["counts"] = refs.group_by(&:status).map { |s, rs| [s, rs.size] }.to_h.tap { |h| h["linked"] ||= 0 }
       note["review"] = refs.select { |r| REVIEW.include?(r.status) }.map { |r| [r.query, r.status, r.reason] }.uniq.first(50)
       note["warnings"] = warnings if warnings.any?
-      summary = Report.summary(refs, missing, warnings, code)
+      summary = Report.summary(refs, missing.map(&:name), warnings, code)
 
       case opts[:format]
       when :json

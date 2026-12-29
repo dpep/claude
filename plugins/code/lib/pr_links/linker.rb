@@ -37,9 +37,13 @@ module PrLinks
       @git.short(sha(side))
     end
 
-    # Tools this repo's refs need that are not on PATH.
+    # Tools this repo's refs need that cannot be used.
     def tools_missing
-      [(@trekr if ruby_repo?), (@rq if other_code?)].compact.reject(&:ok?).map(&:name)
+      [(@trekr if ruby_repo?), (@rq if other_code?)].compact.reject(&:ok?)
+    end
+
+    def tools_trouble
+      tools_missing.map(&:trouble).join("; ")
     end
 
     def snapshot(side)
@@ -337,9 +341,8 @@ module PrLinks
     # and an answer without a tool the repo needs is incomplete.
     def combine(ref, trekr, rq)
       found = [trekr, rq].compact.reject { |o| o.status == "unresolved" }
-      missing = tools_missing
-      if missing.any?
-        msg = "#{missing.join(" and ")} not found"
+      if tools_missing.any?
+        msg = tools_trouble
         return unresolved(msg, cause: "tool_missing") if found.empty?
 
         return ambiguous("#{msg}; this answer may be incomplete", found.flat_map(&:candidates))
@@ -470,7 +473,7 @@ module PrLinks
     # call sites in the diff run.
     def resolve_bare(name)
       defs = touched_defs(name)
-      return unresolved("#{tools_missing.join(" and ")} not found", cause: "tool_missing") unless defs
+      return unresolved(tools_trouble, cause: "tool_missing") unless defs
 
       # A test file defines doubles (a fake thread's `join`): only its test methods count on their own.
       real = defs.reject { |d| test_file?(d[:path]) && !name.start_with?("test_") }
@@ -493,14 +496,14 @@ module PrLinks
       @changed.flat_map do |path, st|
         side = st == "D" ? :base : :head
         if path.end_with?(".rb")
+          rows = @trekr.symbols(snapshot(side), path).select { |r| r["kind"] == "method" && r["name"] == name }
           return nil unless @trekr.ok?
 
-          rows = @trekr.symbols(snapshot(side), path).select { |r| r["kind"] == "method" && r["name"] == name }
           tool = "trekr"
         elsif code_ext?(path) && !path.match?(/\.(md|ya?ml|json|toml|lock|txt)\z/)
+          rows = @rq.symbols(snapshot(side), path).select { |r| r["name"] == name && %w[method function].include?(r["kind"]) }
           return nil unless @rq.ok?
 
-          rows = @rq.symbols(snapshot(side), path).select { |r| r["name"] == name && %w[method function].include?(r["kind"]) }
           tool = "rq"
         else
           rows = []

@@ -53,6 +53,19 @@ class PrLinksFixesTest < Minitest::Test
     assert_equal "tool_missing", doc["refs"][0]["cause"]
   end
 
+  # Read as empty, it would report code that is there as missing.
+  def test_an_answer_in_an_unknown_form_is_said_not_read_as_empty
+    { "PR_LINKS_TREKR" => ["--refs", "`Widget::Added`"], "PR_LINKS_RQ" => ["Thing", "`Thing`"] }.each do |tool, (asked, body)|
+      Dir.mktmpdir do |d|
+        stub = script(File.join(d, "tool"), "#!/bin/sh\n[ \"$1\" = #{asked} ] && echo '{\"found\": []}' || exec #{ENV_VARS[tool]} \"$@\"\n")
+        out, err, st = run_body("#{body} and `lib/widget.rb`\n", env: { tool => stub })
+        assert_equal 1, st
+        assert_match(/unresolved \(tool missing\):\n  #{body}: .* answers `#{asked} .*` in a form pr_links does not know \(upgrade/, err)
+        assert_includes out, "[`lib/widget.rb`](#{HEAD}"
+      end
+    end
+  end
+
   def test_rq_runs_with_pr_links_named_as_its_caller
     Dir.mktmpdir do |d|
       log = File.join(d, "caller")

@@ -43,7 +43,15 @@ module PrLinksHelper
   # tests are the same on a machine without them: refs resolve by git alone.
   LIVE = ENV["PR_LINKS_LIVE"] == "1"
   FileUtils.mkdir_p(STATE)
-  NO_TOOL = script(File.join(STATE, "no-tool"), "#!/bin/sh\necho '[]'\n")
+  NO_RQ = script(File.join(STATE, "no-rq"), %(#!/bin/sh\necho '{"status": "no_match"}'\n))
+  NO_TREKR = script(File.join(STATE, "no-trekr"), <<~SH)
+    #!/bin/sh
+    case "$1" in
+      --refs) echo '{"references": []}' ;;
+      --symbols) echo '[]' ;;
+      *) echo '{}' ;;
+    esac
+  SH
   ENV_VARS = {
     "PR_LINKS_CACHE" => File.join(STATE, "snapshots"),
     "TREKR_DB" => File.join(STATE, "trekr.db"),
@@ -52,8 +60,8 @@ module PrLinksHelper
     "XDG_CONFIG_HOME" => File.join(STATE, "config"),
     "XDG_STATE_HOME" => File.join(STATE, "state"),
     "PR_LINKS_ACLI" => "/nonexistent/acli", # never the user's JIRA
-    "PR_LINKS_TREKR" => LIVE ? ENV.fetch("PR_LINKS_TREKR", "trekr") : NO_TOOL,
-    "PR_LINKS_RQ" => LIVE ? "rq" : NO_TOOL
+    "PR_LINKS_TREKR" => LIVE ? ENV.fetch("PR_LINKS_TREKR", "trekr") : NO_TREKR,
+    "PR_LINKS_RQ" => LIVE ? "rq" : NO_RQ
   }.freeze
   # Tests that load the script and call into it log there too, not to the user's log.
   ENV.update(ENV_VARS.slice("XDG_CONFIG_HOME", "XDG_STATE_HOME"))
