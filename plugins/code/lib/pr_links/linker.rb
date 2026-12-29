@@ -524,7 +524,6 @@ module PrLinks
       @touched ||= @git.touched_lines(@base, @head)
       re = /(?<![\w@$:])#{Regexp.escape(name)}(?![\w?!=])/
       targets = []
-      cands = []
       seen = 0
       @touched.each do |path, sides|
         next unless tool_for(path) == @trekr
@@ -553,15 +552,11 @@ module PrLinks
                   Candidate.new(tool: "trekr", owner: c["owner"], path: "#{c["owner"]}#{c["singleton"] ? "." : "#"}#{name}")
                 end
                 cs = Array(a["definition"]).map { |d| site_cand(side, d, dir, a["owner"]) } if cs.empty?
-                cands << ["#{path}:#{ln}", cs]
+                return ambiguous("trekr does not resolve the call at #{path}:#{ln}", cs)
               end
             end
           end
         end
-      end
-      if cands.any?
-        where, cs = cands.first
-        return ambiguous("trekr does not resolve the call at #{where}", cs)
       end
       return unresolved("no definition of #{name} in the files this PR touches, nor a call to it in the diff") if targets.empty?
 
