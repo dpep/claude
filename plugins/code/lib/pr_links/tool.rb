@@ -64,7 +64,7 @@ module PrLinks
     end
 
     def refs(dir, name)
-      rows(dir, "--refs", name, "--json")
+      Array(answer(dir, "--refs", name, "--json")&.fetch("references", nil))
     end
 
     def symbols(dir, path)
