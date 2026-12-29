@@ -58,6 +58,14 @@ module PrLinks
       end
     end
 
+    # Whether a file among `paths` holds one of `words` at that commit.
+    def mention?(sha, paths, words)
+      # A command line has a length limit.
+      paths.each_slice(1000).any? do |some|
+        run("--literal-pathspecs", "grep", "-qwF", *words.flat_map { |w| ["-e", w] }, sha, "--", *some)
+      end
+    end
+
     # {path => "blob" | "commit" (a submodule)}
     def tree(sha)
       @trees[sha] ||= run("ls-tree", "-r", "-z", sha).to_s.split("\0").map do |e|

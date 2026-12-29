@@ -321,7 +321,7 @@ module PrLinks
 
     def resolve_constant(name)
       segs = name.split("::")
-      head_then_base do |side|
+      head_then_base(segs.last) do |side|
         trekr = ruby_constant(name, side) if ruby_repo? && @trekr.ok?
         rq = rq_resolve(name, segs.last, segs[0..-2], side) if other_code? && @rq.ok?
         combine(name, trekr, rq)
@@ -330,7 +330,7 @@ module PrLinks
 
     def resolve_qualified(owner, sep, name)
       ref = "#{owner}#{sep}#{name}"
-      head_then_base do |side|
+      head_then_base(name, owner[/\w+\z/]) do |side|
         trekr = ruby_method(owner, sep, name, side) if ruby_repo? && @trekr.ok? && sep != "::"
         rq = rq_resolve(ref, name, owner.split(/::|\./), side) if other_code? && @rq.ok?
         combine(ref, trekr, rq)
@@ -356,10 +356,11 @@ module PrLinks
     end
 
     # Head first; base only for code the PR removed, so never while head is still being
-    # indexed. Keeps head's reason on a miss.
-    def head_then_base
+    # indexed, nor when no file the PR changed held any of the names. Keeps head's reason
+    # on a miss.
+    def head_then_base(*names)
       head = yield(:head)
-      return head if head.status != "unresolved" || head.cause == "warming"
+      return head if head.status != "unresolved" || head.cause == "warming" || !@git.mention?(@base, @changed.keys, names)
 
       base = yield(:base)
       base.status == "unresolved" ? head : base

@@ -77,6 +77,20 @@ class PrLinksFixesTest < Minitest::Test
     end
   end
 
+  # Each lookup at base costs two calls, and most misses are names from a gem.
+  def test_base_is_asked_only_for_names_the_changed_files_held
+    Dir.mktmpdir do |d|
+      log = File.join(d, "asked")
+      stub = script(File.join(d, "trekr"), "#!/bin/sh\necho \"$(git rev-parse HEAD) $*\" >> \"$ASKED\"\nexec #{NO_TREKR} \"$@\"\n")
+      run_body("`RecordNotFound` `Relation#pluck` `Widget::Old#legacy` `Old`\n", env: { "PR_LINKS_TREKR" => stub, "ASKED" => log })
+      asked = File.readlines(log, chomp: true).grep_v(/--version|--index/)
+      base = Repos.git(Repos.widget, "rev-parse", "main")
+      assert_equal ["--refs Old --json", "Old --json", "Widget::Old#legacy --json"],
+                   asked.select { |l| l.start_with?(base) }.map { |l| l.split(" ", 2).last }.sort
+      assert_includes asked, "#{Repos.git(Repos.widget, "rev-parse", "feature")} RecordNotFound --json"
+    end
+  end
+
   # --- loud where it was quiet ---
 
   def test_shallow_clone_says_to_deepen
