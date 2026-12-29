@@ -5,6 +5,7 @@
 #   find-gem <gem>                    print the gem's source dir
 #   find-gem <gem> <pattern> [args]   rg <pattern> inside the gem; args go to rg
 #   find-gem <gem> -- [args]          hand everything after `--` to rg verbatim
+#   find-gem --usage                  how often it has been used, and what came back
 #
 # options:
 #   -j, --json     one JSON document: the gem, or an array of matches
@@ -16,9 +17,13 @@
 #
 # Bundle-aware: with a Gemfile in cwd (or BUNDLE_GEMFILE set) you get the
 # bundled version, otherwise the newest installed one.
+#
+# Each run adds a line to a local usage log: when, locate or search, how it
+# ended, who called. No gem names or patterns. FIND_GEM_USAGE moves it, or
+# `off` stops it.
 set -euo pipefail
 
-die() { echo "find-gem: $1" >&2; exit 1; }
+die() { ended=error; echo "find-gem: $1" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "$1 is not on PATH"; }
 
 # Pull the output flags out before anything else — every remaining
@@ -43,7 +48,7 @@ done
 set -- ${argv[@]+"${argv[@]}"}
 
 # The header comment above is the help text.
-usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; }
 
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   usage
@@ -54,8 +59,47 @@ if [ $# -lt 1 ]; then
   exit 1
 fi
 
+usage_log="${FIND_GEM_USAGE:-${XDG_DATA_HOME:-$HOME/.local/share}/claude/find-gem/usage.jsonl}"
+
+if [ "$1" = "--usage" ]; then
+  need ruby
+  ruby -rjson -e '
+rows = File.exist?(ARGV[1]) ? File.readlines(ARGV[1]) : []
+rows = rows.map { |line| JSON.parse(line) rescue nil }.compact
+counts = rows.group_by { |row| row.slice("command", "outcome", "caller") }.transform_values(&:size)
+counts = counts.sort_by { |row, uses| [-uses, row.values] }.map { |row, uses| row.merge("uses" => uses) }
+case ARGV[0]
+when "json"   then puts JSON.generate(counts)
+when "ndjson" then counts.each { |row| puts JSON.generate(row) }
+else
+  puts "no usage recorded" if counts.empty?
+  counts.each { |row| puts format("%5d  %-7s %-7s %s", *row.values_at("uses", "command", "outcome", "caller")) }
+end
+' "$mode" "$usage_log"
+  exit 0
+fi
+
 gem_name="$1"
 shift
+
+if [ $# -eq 0 ]; then command=locate; else command=search; fi
+ended=""
+# Counting must never change an answer or its exit code.
+record() {
+  local status=$? caller=other
+  [ "$usage_log" != off ] || exit "$status"
+  if [ -z "$ended" ]; then
+    case "$status" in 0) ended=found ;; 1) ended=none ;; *) ended=error ;; esac
+  fi
+  [ -z "${CLAUDECODE:-}" ] || caller=claude-code
+  {
+    mkdir -p "$(dirname "$usage_log")" &&
+      printf '{"at":%s,"command":"%s","outcome":"%s","caller":"%s"}\n' \
+        "$(date +%s)" "$command" "$ended" "$caller" >>"$usage_log"
+  } 2>/dev/null || true
+  exit "$status"
+}
+trap record EXIT
 
 dir=""
 if [ -n "${BUNDLE_GEMFILE:-}" ] || [ -f Gemfile ]; then
@@ -66,7 +110,9 @@ if [ -z "$dir" ]; then
   dir=$(ruby -e 'puts Gem::Specification.find_by_name(ARGV[0]).gem_dir' "$gem_name" 2>/dev/null || true)
 fi
 if [ -z "$dir" ] || [ ! -d "$dir" ]; then
-  die "could not locate gem '$gem_name'"
+  ended=no-gem
+  echo "find-gem: could not locate gem '$gem_name'" >&2
+  exit 1
 fi
 
 if [ $# -eq 0 ]; then

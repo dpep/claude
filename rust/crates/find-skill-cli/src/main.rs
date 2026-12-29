@@ -12,9 +12,11 @@
 //!   find-skill --paths        show search paths + discovered repos
 //!   find-skill --refresh      force re-discovery of local repos
 //!   find-skill --reset        delete config + cache (clean slate)
+//!   find-skill --usage        how often each has been used, and what came back
 //! `-j/--json` and `-J/--ndjson` work on every one of them.
 
 mod output;
+mod usage;
 
 use clap::Parser;
 use find_skill_core::{add_path, find, paths, remove_path, Env, RepoRoot, Skill, Source};
@@ -60,6 +62,10 @@ struct Cli {
     #[arg(long)]
     reset: bool,
 
+    /// Show how often each command has been used, and what came back
+    #[arg(long)]
+    usage: bool,
+
     /// Emit a single JSON document
     #[arg(short = 'j', long)]
     json: bool,
@@ -78,25 +84,49 @@ fn main() {
 }
 
 fn run(cli: &Cli, env: &Env, mode: Mode) -> i32 {
+    if cli.usage {
+        usage::print(mode);
+        return 0;
+    }
+    let (command, code) = act(cli, env, mode);
+    let outcome = match (command, code) {
+        ("find" | "first" | "list", 0) => "found",
+        (_, 0) => "ok",
+        ("find" | "first" | "list", 1) => "none",
+        _ => "error",
+    };
+    usage::record(command, outcome);
+    code
+}
+
+/// Do what was asked; say which command that was, and its exit code.
+fn act(cli: &Cli, env: &Env, mode: Mode) -> (&'static str, i32) {
     if cli.reset {
-        return act_reset(env, mode);
+        return ("reset", act_reset(env, mode));
     }
     if let Some(dir) = &cli.add {
-        return act_change(add_path(env, dir), dir, "added", "already registered", mode);
+        let result = add_path(env, dir);
+        return (
+            "add",
+            act_change(result, dir, "added", "already registered", mode),
+        );
     }
     if let Some(dir) = &cli.remove {
-        return act_change(
-            remove_path(env, dir),
-            dir,
-            "removed",
-            "not registered",
-            mode,
+        let result = remove_path(env, dir);
+        return (
+            "remove",
+            act_change(result, dir, "removed", "not registered", mode),
         );
     }
     if cli.paths || (cli.refresh && cli.pattern.is_none() && !cli.first) {
-        return act_paths(env, cli.refresh, mode);
+        return ("paths", act_paths(env, cli.refresh, mode));
     }
-    act_find(cli, env, mode)
+    let command = match &cli.pattern {
+        _ if cli.first => "first",
+        Some(_) => "find",
+        None => "list",
+    };
+    (command, act_find(cli, env, mode))
 }
 
 // ---- find ----------------------------------------------------------

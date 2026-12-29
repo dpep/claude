@@ -39,6 +39,7 @@ find-skill --add <dir>     register a repo or workspace to search
 find-skill --remove <dir>  unregister a search path
 find-skill --refresh       re-discover local repos, ignoring the cache
 find-skill --reset         delete config + cache (clean slate)
+find-skill --usage         how often each has been used, and what came back
 ```
 
 ## Typical use

@@ -2,9 +2,10 @@
 //!
 //! `config_dir(tool)` → `$XDG_CONFIG_HOME/claude/<tool>`, else
 //! `~/.config/claude/<tool>`. `cache_dir(tool)` is the same shape under
-//! `$XDG_CACHE_HOME` / `~/.cache`.
+//! `$XDG_CACHE_HOME` / `~/.cache`, and `data_dir(tool)` under
+//! `$XDG_DATA_HOME` / `~/.local/share`.
 //!
-//! Deliberately only these two. They were inlined into find-skill at first —
+//! Deliberately only these. They were inlined into find-skill at first —
 //! right for one consumer — and became a crate when statusbar needed them too.
 //! It is not a general "common" crate: the private workspace has one of those,
 //! and depending on it is what kept both tools unpublishable.
@@ -35,6 +36,11 @@ pub fn cache_dir(tool: &str) -> PathBuf {
     under("XDG_CACHE_HOME", &[".cache"], tool)
 }
 
+/// Where this tool keeps what can't be regenerated.
+pub fn data_dir(tool: &str) -> PathBuf {
+    under("XDG_DATA_HOME", &[".local", "share"], tool)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -57,6 +63,11 @@ mod tests {
         assert_eq!(
             cache_dir("find-skill"),
             PathBuf::from("/home/x/.cache/claude/find-skill")
+        );
+        unsafe { env::remove_var("XDG_DATA_HOME") };
+        assert_eq!(
+            data_dir("find-skill"),
+            PathBuf::from("/home/x/.local/share/claude/find-skill")
         );
     }
 }

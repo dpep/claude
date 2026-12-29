@@ -46,6 +46,8 @@ cp "$tmp/bin/bundle" "$tmp/bin-norg/bundle"
 
 export PATH="$tmp/bin:$PATH"
 export BUNDLE_GEMFILE="$tmp/Gemfile"
+export FIND_GEM_USAGE="$tmp/usage/log.jsonl"
+unset CLAUDECODE
 
 failures=0
 check() { # check <name> <expected> <actual>
@@ -109,7 +111,7 @@ check "search (rg failure: no stdout, rg's exit code)" \
 
 # Help is a successful outcome; a missing gem name is not.
 check "--help prints the whole block and exits 0" \
-  "0|find-gem — locate an installed Ruby gem's source, optionally search inside it.|bundled version, otherwise the newest installed one." \
+  "0|find-gem — locate an installed Ruby gem's source, optionally search inside it.|\`off\` stops it." \
   "$("$find_gem" --help >"$tmp/help.txt"; printf '%s|%s|%s' "$?" "$(head -1 "$tmp/help.txt")" "$(tail -1 "$tmp/help.txt")")"
 
 check "no arguments is a usage error on stderr" \
@@ -125,6 +127,35 @@ check "missing rg is named, not blamed on the gem" \
 check "unknown gem exits 1" \
   "1" \
   "$(cd "$tmp" && PATH="${PATH#"$tmp/bin:"}" BUNDLE_GEMFILE= "$find_gem" no-such-gem-xyz >/dev/null 2>&1; echo $?)"
+
+# The uses so far would make this a count of the tests above.
+rm -f "$FIND_GEM_USAGE"
+"$find_gem" widget >/dev/null
+CLAUDECODE=1 "$find_gem" widget plant >/dev/null
+CLAUDECODE=1 "$find_gem" widget plant --json >/dev/null
+"$find_gem" widget BOOM >/dev/null 2>&1
+(cd "$tmp" && PATH="${PATH#"$tmp/bin:"}" BUNDLE_GEMFILE= "$find_gem" no-such-gem-xyz >/dev/null 2>&1)
+
+check "--usage counts runs by command, outcome and caller" \
+  '{"command":"search","outcome":"found","caller":"claude-code","uses":2}
+{"command":"locate","outcome":"found","caller":"other","uses":1}
+{"command":"locate","outcome":"no-gem","caller":"other","uses":1}
+{"command":"search","outcome":"error","caller":"other","uses":1}' \
+  "$("$find_gem" --usage -J)"
+
+check "the log holds no gem names or patterns" \
+  "" \
+  "$(grep -E 'widget|plant|BOOM|no-such' "$FIND_GEM_USAGE")"
+
+check "an unwritable log changes nothing" \
+  "$gem_dir
+|0" \
+  "$(FIND_GEM_USAGE=/dev/null/log "$find_gem" widget; echo "|$?")"
+
+check "FIND_GEM_USAGE=off records nothing" \
+  "$gem_dir
+|absent" \
+  "$(cd "$tmp" && FIND_GEM_USAGE=off "$find_gem" widget; [ -e "$tmp/off" ] || echo "|absent")"
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures failure(s)"

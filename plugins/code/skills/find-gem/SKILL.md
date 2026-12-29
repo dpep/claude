@@ -15,6 +15,7 @@ Use it to read a *dependency's* internals. For code in the current repo, use
 find-gem <gem>                    print the gem's source dir
 find-gem <gem> <pattern> [args]   rg <pattern> inside the gem; extra args go to rg
 find-gem <gem> -- [args]          hand everything after `--` to rg verbatim
+find-gem --usage                  how often it has been used, and what came back
 ```
 
 Resolution is bundle-aware: run it from a project with a Gemfile (or with

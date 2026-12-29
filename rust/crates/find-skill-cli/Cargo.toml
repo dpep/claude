@@ -13,6 +13,7 @@ name = "find-skill"
 path = "src/main.rs"
 
 [dependencies]
+claude-paths = { path = "../claude-paths" }
 find-skill-core = { path = "../find-skill-core" }
 anyhow.workspace = true
 clap.workspace = true

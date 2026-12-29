@@ -28,7 +28,9 @@ fn cmd(home: &Path) -> Command {
         .env("CLAUDE_DIR", &claude)
         .env("XDG_CONFIG_HOME", home.join("cfg"))
         .env("XDG_CACHE_HOME", home.join("cache"))
-        .env_remove("XDG_DATA_HOME");
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("FIND_SKILL_USAGE")
+        .env_remove("CLAUDECODE");
     c
 }
 
@@ -208,4 +210,45 @@ fn reset_clears_config_and_cache() {
         .output()
         .unwrap();
     assert_eq!(json(&paths)["search_paths"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn usage_counts_runs_without_saying_what_was_sought() {
+    let home = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| cmd(home.path()).args(args).output().unwrap();
+    run(&["notes"]);
+    let claude = |args: &[&str]| cmd(home.path()).args(args).env("CLAUDECODE", "1").output();
+    claude(&["notes"]).unwrap();
+    claude(&["-1", "zzqqxx"]).unwrap();
+    claude(&["notes", "-j"]).unwrap();
+    let counts = json(&run(&["--usage", "--json"]));
+    assert_eq!(
+        counts,
+        serde_json::json!([
+            {"command": "find", "outcome": "found", "caller": "claude-code", "uses": 2},
+            {"command": "find", "outcome": "found", "caller": "other", "uses": 1},
+            {"command": "first", "outcome": "none", "caller": "claude-code", "uses": 1},
+        ])
+    );
+    let log = home
+        .path()
+        .join(".local/share/claude/find-skill/usage.jsonl");
+    let log = std::fs::read_to_string(log).unwrap();
+    assert!(!log.contains("notes") && !log.contains("zzqqxx"), "{log}");
+}
+
+#[test]
+fn an_unwritable_or_disabled_log_changes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    for log in ["/dev/null/log", "off"] {
+        let mut c = cmd(home.path());
+        let out = c
+            .arg("notes")
+            .env("FIND_SKILL_USAGE", log)
+            .output()
+            .unwrap();
+        assert!(out.status.success() && !out.stdout.is_empty() && out.stderr.is_empty());
+    }
+    assert!(!home.path().join("off").exists());
+    assert!(!home.path().join(".local/share").exists());
 }
