@@ -26,11 +26,18 @@ Always ask for JSON:
 rq <name> --json
 ```
 
-Reading the definition rather than just locating it? Use `--show`. When the top
-match's confidence is at least 0.85 (before a `warming` result scales it down
-for the share read) it adds a `body` field with the full source; otherwise it
-returns the ranked list. One call does the search and the read, so prefer it
-over a search followed by a separate file read:
+Reading the definition rather than just locating it? Use `--show`: one call does
+the search and the read, so prefer it over a search followed by a separate file
+read. Each definition it prints carries its full source as `body`. A clear match
+comes alone, as one object. Several exact matches about as good all come, as an
+array, when they total 100 lines or fewer: pick by `file` and `parent`. Otherwise
+you get the ranked list, an array with no `body`. `not_shown` counts the other
+exact matches it left out; drop `--show` to list them, or name the owner
+(`Admin::Account`) to read one.
+
+`-l N` prints the first N exact matches instead, however long or close: `-l 2` for
+two candidates or a runner-up. Don't add `-l 1` out of habit: it prints one of
+several with only `not_shown` to say so.
 
 ```sh
 rq WidgetProcessor --show --json
@@ -38,12 +45,14 @@ rq WidgetProcessor --show --json
 
 Want several bodies, where you'd otherwise reach for `rg -A`? Separate the
 names with commas. A path, `-k` or leading kind applies to all of them. Use
-`--ndjson` (`--json` is refused): every row carries the `query` it answers, and
+`--ndjson` (`--json` is refused): every row carries the `query` it answers (a name
+with several good matches has several rows), and
 a miss is `{"query": …, "status": "no_match"}`. Exit 0 means at least one
 matched, so check each row.
 
 ```sh
 rq --show perform,retry_later app/services/widget_processor.rb --ndjson
+rq --show perform -l 2 --ndjson | jq -r 'select(.body) | "\(.file):\(.line), \(.not_shown // 0) more\n\(.body)"'
 ```
 
 When you're reading a file and look up a name used in it, pass where you are
@@ -147,8 +156,9 @@ each means one thing:
 - **Kind.** `rq save -k method`, or the shorthand `rq method save`. Kinds are
   `class`/`module`/`method`/`function`/`struct`/`enum`/`trait`/`constant`/
   `type`/`variant`/`macro`/`field` (shortcuts `c`/`mod`/`m`/`f`/`s`/`e`/`t`/`const`/`v`,
-  comma-separable: `-k m,f`; `interface`, `alias`, `member` and `property` work too).
-  `def` and `func` each mean method or function: `rq def save`.
+  comma-separable: `-k c,mod`; `interface`, `alias`, `member` and `property` work too).
+  `method`, `function`, `fn`, `func` and `def` are one filter, a method or a
+  function: `rq def save`, `rq fn save`. The `kind` field still says which.
   The kinds are shared across languages: a Go or TypeScript interface is a
   `trait`, a named type or alias (`type HandlerFunc func(…)`, `type Size = …`)
   a `type`, an enum member (Rust, TypeScript, a Python `Enum`) a `variant`, and
@@ -211,7 +221,7 @@ right span instead of scanning the whole thing.
 
 ```sh
 rq --symbols app/models/widget.rb --json
-rq --symbols app/models/widget.rb -k method --json   # just the methods
+rq --symbols app/models/widget.rb -k method --json   # just its methods and functions
 ```
 
 A file with no definitions is `no_match` (exit 1). A minified bundle is held
