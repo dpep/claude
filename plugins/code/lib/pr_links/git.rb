@@ -9,6 +9,7 @@ module PrLinks
       @shows = {}
       @trees = {}
       @hunks = {}
+      @shorts = {}
     end
 
     def run(*args)
@@ -44,7 +45,7 @@ module PrLinks
     end
 
     def short(sha)
-      run("rev-parse", "--short=7", sha).strip
+      @shorts[sha] ||= run("rev-parse", "--short=7", sha).strip
     end
 
     def pushed?(sha)
