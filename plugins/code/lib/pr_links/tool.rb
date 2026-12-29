@@ -33,7 +33,7 @@ module PrLinks
       self.class.name.split("::").last.downcase
     end
 
-    # names pr_links as the caller in `rq --usage`; trekr ignores it
+    # Names pr_links as the caller in `rq --usage` and `trekr --usage`: trekr reads rq's variable.
     CALLER_ENV = { "RQ_CALLER" => "pr_links" }.freeze
 
     # [parsed JSON or nil, exit status or nil]
