@@ -425,7 +425,9 @@ module PrLinks
       owners.each do |fqn|
         card = @trekr.card(dir, "#{fqn}#{sep}#{name}") or next
         case card["status"]
-        when "resolved" then defs.concat(Array(card["definition"]).map { |d| d.merge("owner" => card["owner"]) })
+        when "resolved"
+          definer, kind, = card["resolves_to"].rpartition(/[#.]/)
+          defs.concat(Array(card["definition"]).map { |d| d.merge("owner" => definer, "singleton" => kind == ".") })
         when "ambiguous" then cands.concat(Array(card["definition"]).map { |d| site_cand(side, d, dir, card["owner"]) })
         end
       end
@@ -438,8 +440,7 @@ module PrLinks
       end
 
       d = defs.first
-      # The cited separator says which docs anchor: `.` a class method, `#` an instance method.
-      repo_or_doc(d, side, name, d["owner"], sep == ".", dir)
+      repo_or_doc(d, side, name, d["owner"], d["singleton"], dir)
     end
 
     def site_cand(side, d, dir, owner)
@@ -447,6 +448,7 @@ module PrLinks
     end
 
     def repo_or_doc(d, side, name, owner, singleton, dir)
+      singleton ||= name == "new" && owner != "Class" # an `initialize`, which the docs list as `::new`
       if d["root"] == dir
         place(side, d["path"], d["line"], name: name, tool: "trekr", owner: owner)
       elsif (url = doc_url(owner, name, singleton, d, dir))
@@ -730,8 +732,11 @@ module PrLinks
 
     # ---------- Ruby docs ----------
 
+    # `owner` is where the method is defined: a page has no anchor for what it inherits.
     def doc_url(owner, name, singleton, site, dir)
       return unless site && site["root"]
+      # Some of Kernel's are on Object's page instead, and nothing here tells which.
+      return if owner == "Kernel" && name && !singleton
 
       ruby = @trekr.ruby(dir)
       core = site["root"].include?("/trekr.core/")

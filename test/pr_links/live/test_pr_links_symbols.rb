@@ -103,6 +103,12 @@ class PrLinksSymbolsTest < Minitest::Test
                     tools_missing warnings exit], doc["summary"].keys
   end
 
+  def test_an_inherited_core_method_links_to_the_page_that_documents_it
+    doc = json("`Hash#map` `File.read` `Widget::Item.new` `IPAddr.new` `Widget::Item#to_s`\n")
+    urls = doc["refs"].map { |r| r["chosen"]&.fetch("url")&.sub(%r{.*/en/[\d.]+/}, "") }
+    assert_equal ["Enumerable.html#method-i-map", "IO.html#method-c-read", "Class.html#method-i-new", "IPAddr.html#method-c-new", nil], urls
+  end
+
   # trekr reads them; rq answers that they hold nothing.
   def test_a_method_in_a_rake_task_or_a_gemspec_is_found
     doc = json("`sweep_up` and `version_of`\n", dir: Repos.chores)
