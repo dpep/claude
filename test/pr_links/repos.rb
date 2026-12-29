@@ -168,6 +168,23 @@ module Repos
     end
   end
 
+  # Ruby that is not in .rb files, and a shell script no tool reads.
+  def chores
+    build("chores") do |d|
+      git(d, "remote", "add", "origin", "git@github.com:acme/chores.git")
+      write(d, { "README.md" => "chores\n" })
+      git(d, "update-ref", "refs/remotes/origin/main", commit(d, "base"))
+      git(d, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+      git(d, "checkout", "-q", "-b", "p")
+      write(d, {
+              "lib/tasks/sweep.rake" => "def sweep_up\n  1\nend\n",
+              "chores.gemspec" => "def version_of(x)\n  x\nend\n",
+              "run.sh" => "sweep_all() { :; }\n"
+            })
+      git(d, "update-ref", "refs/remotes/origin/p", commit(d, "p"))
+    end
+  end
+
   # A depth-1 clone of widget's feature branch: no base to compare against.
   def shallow
     src = widget

@@ -53,6 +53,11 @@ class PrLinksFixesTest < Minitest::Test
     assert_equal "tool_missing", doc["refs"][0]["cause"]
   end
 
+  def test_a_tool_the_repo_has_no_files_for_is_not_missed
+    doc = json("`sweep_up`\n", dir: Repos.chores, env: { "PR_LINKS_RQ" => "/nonexistent/rq" })
+    assert_equal ["not_found", []], [doc["refs"][0]["cause"], doc["summary"]["tools_missing"]]
+  end
+
   # Read as empty, it would report code that is there as missing.
   def test_an_answer_in_an_unknown_form_is_said_not_read_as_empty
     { "PR_LINKS_TREKR" => ["--refs", "`Widget::Added`"], "PR_LINKS_RQ" => ["Thing", "`Thing`"] }.each do |tool, (asked, body)|

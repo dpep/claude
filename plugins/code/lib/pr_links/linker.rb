@@ -53,13 +53,25 @@ module PrLinks
     def other_code?
       return @other_code if defined?(@other_code)
 
-      @other_code = @git.files(@head).any? { |f| f.match?(/\.(rs|go|py|tsx?|jsx?|mjs)\z/) && !f.match?(%r{(\A|/)(node_modules|vendor)/}) }
+      @other_code = files_seen.any? { |f| tool_for(f) == @rq && !f.match?(%r{(\A|/)(node_modules|vendor)/}) }
     end
 
     def ruby_repo?
       return @ruby_repo if defined?(@ruby_repo)
 
-      @ruby_repo = @git.files(@head).any? { |f| f.end_with?(".rb") }
+      @ruby_repo = files_seen.any? { |f| tool_for(f) == @trekr }
+    end
+
+    def files_seen
+      @git.files(@head) + @changed.keys
+    end
+
+    # The tool that reads a file, if one does. An .rbi repeats definitions found elsewhere.
+    def tool_for(path)
+      case path
+      when /\.(rb|rake|gemspec)\z/ then @trekr
+      when /\.(rs|go|py|[cm]?[jt]s|[jt]sx)\z/ then @rq
+      end
     end
 
     # ---------- finding refs ----------
@@ -495,21 +507,12 @@ module PrLinks
     # nil when a tool the touched files need is missing.
     def touched_defs(name)
       @changed.flat_map do |path, st|
+        tool = tool_for(path) or next []
         side = st == "D" ? :base : :head
-        if path.end_with?(".rb")
-          rows = @trekr.symbols(snapshot(side), path).select { |r| r["kind"] == "method" && r["name"] == name }
-          return nil unless @trekr.ok?
+        rows = tool.symbols(snapshot(side), path).select { |r| r["name"] == name && %w[method function].include?(r["kind"]) }
+        return nil unless tool.ok?
 
-          tool = "trekr"
-        elsif code_ext?(path) && !path.match?(/\.(md|ya?ml|json|toml|lock|txt)\z/)
-          rows = @rq.symbols(snapshot(side), path).select { |r| r["name"] == name && %w[method function].include?(r["kind"]) }
-          return nil unless @rq.ok?
-
-          tool = "rq"
-        else
-          rows = []
-        end
-        rows.map { |r| { side: side, path: path, line: r["line"], tool: tool } }
+        rows.map { |r| { side: side, path: path, line: r["line"], tool: tool.tool } }
       end.uniq
     end
 
@@ -524,7 +527,7 @@ module PrLinks
       cands = []
       seen = 0
       @touched.each do |path, sides|
-        next unless path.end_with?(".rb")
+        next unless tool_for(path) == @trekr
 
         sides.each do |side, lns|
           src = @git.lines(sha(side), path) or next
@@ -821,16 +824,12 @@ module PrLinks
         return existing("existing_ok", "#{name} is assigned or declared on the line at #{rev}")
       end
 
-      cands = defs.map { |f, _| link_cand(site.url, repo, full, path, f, src, tool_for(path)) }
+      cands = defs.map { |f, _| link_cand(site.url, repo, full, path, f, src, tool_for(path).tool) }
       if defs.size == 1 && !last
         fixed = cands.first
         return existing("existing_wrong", "line #{first} (#{src[first - 1].strip.inspect}) -> #{defs[0][0]} (#{fixed.url})", chosen: fixed)
       end
       existing("existing_wrong", "#{frag} at #{rev} is not in #{cited} (#{defs.size} definitions in the file)", cands: cands)
-    end
-
-    def tool_for(path)
-      path.end_with?(".rb") ? "trekr" : "rq"
     end
 
     def link_cand(url, repo, full, path, line, src, tool)
@@ -841,15 +840,14 @@ module PrLinks
     # [[first_line, last_line], ...] of the file's definitions of `name` in the
     # cited owner's scope at the sha; nil when no tool can outline the file.
     def definitions(full, path, name, owner)
-      ruby = path.end_with?(".rb")
-      tool = ruby ? @trekr : @rq
-      return unless tool.ok?
+      tool = tool_for(path)
+      return unless tool&.ok?
 
       rows = tool.symbols(@snapshots.at(full), path)
       return if rows.empty?
 
       rows.select { |r| r["name"] == name && r["line"] }.select do |r|
-        chain = ruby ? Array(r["nesting"]).reverse : r["parent"].to_s.split(/::|\./)
+        chain = tool == @trekr ? Array(r["nesting"]).reverse : r["parent"].to_s.split(/::|\./)
         scope_ok?(chain, path, owner)
       end.map { |r| [r["line"], r["end_line"] || r["line"]] }
     end

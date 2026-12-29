@@ -103,6 +103,12 @@ class PrLinksSymbolsTest < Minitest::Test
                     tools_missing warnings exit], doc["summary"].keys
   end
 
+  # trekr reads them; rq answers that they hold nothing.
+  def test_a_method_in_a_rake_task_or_a_gemspec_is_found
+    doc = json("`sweep_up` and `version_of`\n", dir: Repos.chores)
+    assert_equal ["lib/tasks/sweep.rake", "chores.gemspec"], doc["refs"].map { |r| r["chosen"]&.fetch("path") }
+  end
+
   def test_explain_shows_every_candidate_and_stdin_is_a_body
     out, err, st = Open3.capture3(ENV_VARS, BIN, "-C", Repos.widget, "--explain", stdin_data: "`Thing#go`\n")
     assert_equal [1, "`Thing#go`\n"], [st.exitstatus, out]
