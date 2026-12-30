@@ -114,6 +114,53 @@ refute "scratch: skips live session" "$out" "$live"
 [ ! -e "$idle/lane-target" ] && [ ! -e "$idle/index.db" ] && [ -f "$idle/small.db" ] && [ -f "$idle/notes/FOLLOWUPS.md" ] && [ -d "$live/target" ] \
   && echo "ok   scratch --apply" || { echo "FAIL scratch --apply"; failures=$((failures + 1)); }
 
+# Editor extensions: only versions marked obsolete and no longer registered go, and none
+# of them while the editor runs. Cached downloads go either way.
+ext="$tmp/ext" support="$tmp/support" app="$tmp/Fake Editor.app/Contents/MacOS"
+mkdir -p "$ext/a.b-1.0.0" "$ext/a.b-1.1.0" "$ext/c.d-2.0.0" "$ext/e.f-3.0.0" "$support/CachedExtensionVSIXs" "$app"
+echo '{"a.b-1.0.0":true,"c.d-2.0.0":true,"gone-1.0.0":true,"..":true}' >"$ext/.obsolete"
+echo '[{"relativeLocation":"a.b-1.1.0"},{"relativeLocation":"c.d-2.0.0"}]' >"$ext/extensions.json"
+export CODE_GC_EDITORS="Fake Editor|$ext|$support"
+
+out=$("$gc" editors)
+check "editors: finds a replaced version" "$out" "$ext/a.b-1.0.0"
+refute "editors: keeps the current version" "$out" "a.b-1.1.0"
+refute "editors: keeps a registered version marked obsolete" "$out" "c.d-2.0.0"
+refute "editors: keeps one it can't place" "$out" "e.f-3.0.0"
+refute "editors: skips one already gone" "$out" "gone-1.0.0"
+check "editors: finds cached downloads" "$out" "$support/CachedExtensionVSIXs"
+
+(exec -a "$app/fake" sleep 60) & editor=$!
+sleep 0.2
+out=$("$gc" editors --apply 2>&1)
+check "editors --apply: says the editor is running" "$out" "Fake Editor is running"
+[ -d "$ext/a.b-1.0.0" ] && [ ! -e "$support/CachedExtensionVSIXs" ] && echo "ok   editors --apply: running editor keeps its extensions" || { echo "FAIL editors --apply while running"; failures=$((failures + 1)); }
+kill $editor; wait $editor 2>/dev/null
+(exec -a "$tmp/.vscode-test/Fake Editor.app/Contents/MacOS/fake" sleep 60) & editor=$!
+sleep 0.2
+out=$("$gc" editors --apply 2>&1)
+refute "editors --apply: a closed editor, or a test copy, isn't running" "$out" "is running"
+kill $editor; wait $editor 2>/dev/null
+[ ! -e "$ext/a.b-1.0.0" ] && [ -d "$ext/a.b-1.1.0" ] && [ -d "$ext/c.d-2.0.0" ] && [ -d "$ext/e.f-3.0.0" ] && echo "ok   editors --apply" || { echo "FAIL editors --apply"; failures=$((failures + 1)); }
+
+# Caches and big, in a home of their own.
+home="$tmp/home"
+mkdir -p "$home/Library/Caches/"{Yarn,com.example.app.ShipIt,com.example.app} "$home/.cache/uv" "$home/.cache/models" "$home/code"
+out=$(HOME="$home" "$gc" caches)
+check "caches: finds a package cache" "$out" "$home/.cache/uv"
+check "caches: finds an app updater" "$out" "com.example.app.ShipIt"
+refute "caches: leaves caches it doesn't know" "$out" ".cache/models"
+HOME="$home" "$gc" caches --apply >/dev/null
+[ ! -e "$home/Library/Caches/Yarn" ] && [ -d "$home/.cache/models" ] && [ -d "$home/Library/Caches/com.example.app" ] && echo "ok   caches --apply" || { echo "FAIL caches --apply"; failures=$((failures + 1)); }
+out=$(HOME="$home" "$gc" big --min 0)
+check "big: lists what no command knows" "$out" "$home/.cache/models"
+check "big: --min hides small dirs" "x$(HOME="$home" "$gc" big)x" "xx"
+
+out=$(HOME="$home" "$gc" survey "$root")
+for row in 'rust targets' 'stale deps (30d)' 'linked worktrees' 'old editor extensions' 'download caches' 'claude scratch (idle 1d)'; do
+  check "survey: $row" "$out" "$row"
+done
+
 out=$("$gc" bogus 2>&1); code=$?
 [ $code -eq 2 ] && echo "ok   unknown command exits 2" || { echo "FAIL unknown command exit $code"; failures=$((failures + 1)); }
 

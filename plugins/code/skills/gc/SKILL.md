@@ -1,24 +1,29 @@
 ---
 name: gc
-description: Reclaim disk space from a machine full of code checkouts — Rust target/ dirs, stale node_modules and virtualenvs, abandoned agent worktrees, Claude session scratch, merged branches, and package-manager / app-updater caches. Use for "free up disk space", "my disk is full", "clean up old builds", "what's bloating my code dir", or a periodic sweep. Drives the `code-gc` script; per-repo git judgement calls hand off to the git skill's optimize subskill.
+description: Reclaim disk space from a machine full of code checkouts — Rust target/ dirs, stale node_modules and virtualenvs, abandoned agent worktrees, Claude session scratch, merged branches, old VS Code / Cursor extension versions, and package-manager / app-updater caches. Use for "free up disk space", "my disk is full", "clean up old builds", "what's bloating my code dir", "why is VS Code using so much disk", "delete old editor extensions", or a periodic sweep. Drives the `code-gc` script; per-repo git judgement calls hand off to the git skill's optimize subskill.
 ---
 
 # gc
 
 Most of the bytes in a code directory are *regenerable*: build output,
-installed dependencies, caches. Those go without ceremony. The few things that
-hold real work — worktrees and branches — get checked before they go.
+installed dependencies, caches. Those go after a single yes. The few things that
+hold real work — worktrees and branches — get checked first.
 
 `code-gc` does the finding. It is read-only unless given `--apply`.
 
 ```
-code-gc survey    [ROOT...]                 one line per category, sizes only
+code-gc survey    [--days N] [ROOT...]      one total per category, biggest first
 code-gc targets   [--apply] [ROOT...]       Rust target/ dirs (Cargo.toml beside them)
 code-gc deps      [--days N] [--apply] [ROOT...]
                                             node_modules / venv / .venv in projects
                                             with no source edit in N days (default 30)
 code-gc worktrees [ROOT...]                 linked worktrees: size, unmerged, dirty, branch
-code-gc branches  [--apply] [ROOT...]       branches merged into main/master; --apply = git branch -d
+code-gc branches  [--apply] [ROOT...]       branches merged into the main branch
+code-gc editors   [--apply]                 replaced VS Code / Cursor extension versions, and
+                                            cached extension downloads
+code-gc caches    [--apply]                 package-manager, Go build and app-updater caches
+code-gc big       [--min GB] [ROOT...]      report only: big dotdirs, caches and app data in
+                                            your home (default 1 GB and up)
 code-gc scratch   [--days N] [--apply]      Claude session scratch idle N days (default 1):
                                             build caches and SQLite files over 50 MB
 ```
@@ -29,15 +34,23 @@ ROOT defaults to `.`; pass the directory your checkouts live under (e.g. `~/code
 
 ```bash
 df -h /System/Volumes/Data      # macOS; `df -h /` elsewhere
-du -sh <root>/* ~/.claude | sort -rh | head -20
 code-gc survey <root>
+code-gc big <root>
 ```
 
-Say where the bytes are before deleting anything. On a Rust-heavy machine,
-`target/` dirs are usually most of it — a single crate's can reach 10GB+.
-After multi-agent work, check Claude's session scratch (`/tmp/claude-<uid>`)
-too: lanes build into their own target dirs and copy data there, outside any
-ROOT. One sweep found 160 GB there against 38 GB under `~/code`.
+Say where the bytes are before deleting anything. The usual culprits:
+
+- **Rust `target/` dirs**: a single crate's can reach 10 GB+. One inside a
+  linked worktree counts in both survey rows.
+- **Claude session scratch** (`/tmp/claude-<uid>`), after multi-agent work:
+  lanes build into their own target dirs and copy data there. One sweep found
+  160 GB there against 38 GB under `~/code`.
+- **Editor extensions**: the editor can fail to delete versions it replaced.
+  One often-updated extension had left 24 old copies, 25 GB.
+
+`survey` has no row for `branches` or `big`. `big` also lists dirs that `editors`
+and `caches` partly cover. For the rest, name them and ask: a dir isn't
+disposable just because it sits in `~/.cache`.
 
 **Disk at zero?** Claude Code can't capture a command's output, so no command
 runs at all. Hand the user the `code-gc … --apply` lines to run in another
@@ -52,9 +65,9 @@ Present the list with sizes, get a single yes, then apply.
 | Rust build output | `code-gc targets <root>` | `code-gc targets --apply <root>` |
 | Stale dependencies | `code-gc deps <root>` | `code-gc deps --apply <root>` |
 | Claude session scratch | `code-gc scratch` | `code-gc scratch --apply` |
-| Homebrew | — | `brew cleanup --prune=all -s` |
-| Language caches | `du -sh ~/Library/Caches/{pip,pipenv,Yarn} ~/.cargo/registry` | `rm -rf` the dirs |
-| App self-updaters | `du -sh ~/Library/Caches/*ShipIt* ~/Library/Caches/*updater*` | `rm -rf` the dirs |
+| Old editor extensions | `code-gc editors` | `code-gc editors --apply` |
+| Package and updater caches | `code-gc caches` | `code-gc caches --apply` |
+| Old Homebrew versions | `brew cleanup -n` | `brew cleanup --prune=all -s` |
 
 - `targets` only matches a `target/` with a `Cargo.toml` beside it, so a Maven
   or unrelated `target/` is never touched. The cost of deleting is one rebuild.
@@ -70,7 +83,13 @@ Present the list with sizes, get a single yes, then apply.
   running agent keeps its build. A build cache is any dir holding
   `CACHEDIR.TAG` (Cargo writes one into every target dir, wherever
   `CARGO_TARGET_DIR` puts it). Logs, briefs and notes stay.
-- `*.ShipIt` dirs hold downloaded app updates that were already applied.
+- `editors` lists only versions the editor itself marked obsolete and no longer
+  registers. An open window may still load files from one, so `--apply` keeps
+  them while that editor is running; ask the user to quit it. The check works
+  on macOS only: elsewhere, have the user quit the editor before `--apply`.
+  Cached downloads go either way.
+- `caches` includes app-updater dirs (`*ShipIt*`, `*updater*`), which hold
+  downloaded app updates.
 - Leave `~/.cargo/registry` unless space is desperate — every crate re-downloads.
 
 ## 3. Worktrees — classify, then remove
@@ -80,13 +99,15 @@ code-gc worktrees <root>
 ```
 
 `unmerged` counts commits whose *patch* is not in main (`git cherry`), so a
-squash-merged or cherry-picked branch correctly reads 0 even though
-`--merged` would miss it.
+cherry-picked branch reads 0 even though `--merged` would miss it. A squash of
+several commits still reads as unmerged; its PR settles that. `?` means a
+detached worktree, or a repo with no main branch to compare with.
 
 | unmerged | dirty | Action |
 | --- | --- | --- |
 | 0 | 0 | remove: `git -C <repo> worktree remove <path>`, then `git branch -D <branch>` |
-| > 0 or dirty | | keep; reclaim its `target/` (step 2 already found it) and ask the user |
+| > 0 or `?` | any | keep; reclaim its `target/` (step 2 already found it) and ask the user |
+| any | > 0 | same |
 
 A locked worktree needs `git worktree remove -f -f`; only do that once it
 classifies as 0/0. For a repo that needs the full PR-aware treatment (open vs
@@ -100,8 +121,9 @@ code-gc branches <root>           # preview
 code-gc branches --apply <root>
 ```
 
-`--apply` uses `git branch -d`, which also refuses a branch that has commits
-its own upstream lacks — those errors are git being careful, not failures.
+`--apply` uses `git branch -d`, which also refuses a branch with commits its own
+upstream lacks (or `HEAD`, if it has no upstream), or one checked out in a
+worktree. Those errors are git being careful, not failures.
 Squash-merged branches do not show up here; the optimize subskill finds those
 through their PRs.
 

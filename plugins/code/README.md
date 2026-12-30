@@ -32,8 +32,9 @@ Programming workflow & code-navigation skills. The `rq` and `gqls` skills drive 
   plugin's `bin/` (on PATH inside Claude Code sessions); `make install` at the
   repo root links it into `~/.claude/bin` for regular shells.
 - **gc** — reclaim disk across every checkout under a directory: Rust
-  `target/` dirs, stale `node_modules`/virtualenvs, finished agent worktrees,
-  merged branches, and package/updater caches. Drives `code-gc`, a bash script
+  `target/` dirs, stale `node_modules`/virtualenvs, finished agent worktrees and
+  merged branches. Beyond the checkouts: Claude session scratch, old VS Code /
+  Cursor extensions, and package/updater caches. Drives `code-gc`, a bash script
   in `bin/` that only reports unless given `--apply`.
 - **observability** — dig through production telemetry (traces, logs, metrics,
   continuous profiles, Datadog) for evidence for or against a hypothesis, or,

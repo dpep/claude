@@ -7,7 +7,8 @@ usage() {
   cat <<'EOF'
 usage: code-gc <command> [options] [ROOT...]     (ROOT defaults to .)
 
-  survey                     sizes of everything below, one line per category
+  survey    [--days N]       one total per category, biggest first (all but branches and
+                             big); --days applies to deps
   targets   [--apply]        Rust target/ dirs (a Cargo.toml beside them), plus any
                              installed binary symlinked into one ("relink" lines);
                              --apply first swaps each such link for a copy
@@ -15,20 +16,34 @@ usage: code-gc <command> [options] [ROOT...]     (ROOT defaults to .)
                              node_modules / venv / .venv in projects with no
                              source edit in N days (default 30)
   worktrees                  linked worktrees: size, branch, unmerged patches, dirty files
-  branches  [--apply]        local branches whose tip is an ancestor of main/master;
-                             --apply uses `git branch -d`, which refuses anything else
+  branches  [--apply]        local branches whose tip is an ancestor of the main branch;
+                             --apply uses `git branch -d`, which may still refuse some
+  editors   [--apply]        VS Code / Cursor extension versions the editor has marked
+                             obsolete, and its cached extension downloads. --apply keeps
+                             the extensions while the editor is running (checked on macOS only)
+  caches    [--apply]        package-manager, Go build and app-updater caches
+  big       [--min GB]       report only: dirs of at least GB (whole number, default 1)
+                             among ~/.*, ~/.cache/*, ~/.local/share/*, ~/Library/Caches/*
+                             and ~/Library/Application Support/*. Skips any holding a ROOT
   scratch   [--days N] [--apply]
                              Claude session scratch idle N days (default 1): build
                              caches (a dir holding CACHEDIR.TAG, e.g. a CARGO_TARGET_DIR)
-                             and SQLite files over 50 MB. Ignores ROOT; logs and notes stay
+                             and SQLite files over 50 MB. Logs and notes stay
 
-Without --apply nothing is deleted. CODE_GC_BIN_DIRS (space-separated) overrides
-where `targets` looks for symlinked binaries; CODE_GC_SCRATCH, where `scratch` looks.
+Without --apply nothing is deleted. editors, caches and scratch ignore ROOT.
+
+CODE_GC_BIN_DIRS   where `targets` looks for symlinked binaries (space-separated)
+CODE_GC_SCRATCH    where `scratch` looks
+CODE_GC_EDITORS    what `editors` checks: one "app|extensions dir|support dir" per line
+CODE_GC_JOBS       how many dirs to size, or repos `branches` reads, at once (default 8);
+                   `survey` allows that many per category
 EOF
 }
 
 apply=0
 days=
+min_gb=1
+jobs=${CODE_GC_JOBS:-8}
 roots=()
 
 # Deleting only happens on an explicit --apply; everything else just reports.
@@ -37,6 +52,7 @@ parse() {
     case "$1" in
       --apply) apply=1 ;;
       --days) days=${2:?--days needs a number}; shift ;;
+      --min) min_gb=${2:?--min needs a number}; shift ;;
       -h|--help) usage; exit 0 ;;
       -*) echo "code-gc: unknown option $1" >&2; exit 2 ;;
       *) roots+=("$1") ;;
@@ -55,15 +71,16 @@ human() {
     printf (k < 10 && i > 1 ? "%.1f%s" : "%d%s"), k, u[i] }'
 }
 
-# Prints "KB<TAB>path" for each path on stdin, then a total line on stderr-free stdout.
+# "KB<TAB>path" for each path on stdin, biggest first.
+kilobytes() { tr '\n' '\0' | xargs -0 -P "$jobs" -n 1 du -sk 2>/dev/null | sort -rn; }
+
+# "size<TAB>path" for each path on stdin, biggest first, then a total line.
 sized() {
   local total=0 path kb
-  while IFS= read -r path; do
-    kb=$(du -sk "$path" 2>/dev/null | cut -f1)
-    kb=${kb:-0}
+  while IFS=$'\t' read -r kb path; do
     total=$((total + kb))
     printf '%s\t%s\n' "$(human "$kb")" "$path"
-  done
+  done < <(kilobytes)
   printf '%s\ttotal\n' "$(human "$total")"
 }
 
@@ -113,7 +130,7 @@ list_deps() {
   find "${roots[@]}" -type d \( -name node_modules -o -name venv -o -name .venv \) -prune -print 2>/dev/null |
     while IFS= read -r d; do
       recent=$(find "$(dirname "$d")" \( -name node_modules -o -name venv -o -name .venv \
-        -o -name .git -o -name target \) -prune -o -type f -mtime "-$days" -print 2>/dev/null | head -1)
+        -o -name .git -o -name target \) -prune -o -type f -mtime "-$days" -print -quit 2>/dev/null)
       [ -z "$recent" ] && echo "$d"
     done
 }
@@ -129,7 +146,7 @@ scratch_base=${CODE_GC_SCRATCH:-/tmp/claude-$(id -u)}
 idle_sessions() {
   find "$scratch_base" -mindepth 2 -maxdepth 2 -type d 2>/dev/null |
     while IFS= read -r s; do
-      [ -z "$(find "$s" -type f -mtime "-$days" -print 2>/dev/null | head -1)" ] && echo "$s"
+      [ -z "$(find "$s" -type f -mtime "-$days" -print -quit 2>/dev/null)" ] && echo "$s"
     done
   return 0
 }
@@ -147,12 +164,82 @@ list_scratch() {
   done
 }
 
+# One "app|extensions dir|support dir" per line.
+editors=${CODE_GC_EDITORS:-"Visual Studio Code|$HOME/.vscode/extensions|$HOME/Library/Application Support/Code
+Cursor|$HOME/.cursor/extensions|$HOME/Library/Application Support/Cursor"}
+
+# The editor lists replaced versions in .obsolete, to delete at its next start, but doesn't
+# always. A version still in extensions.json is in use, whatever .obsolete says.
+obsolete_extensions() {
+  local dir=$1 name
+  [ -f "$dir/.obsolete" ] && [ -f "$dir/extensions.json" ] || return 0
+  grep -oE '"[^"/]+":true' "$dir/.obsolete" | sed 's/^"//; s/":true$//' |
+    while IFS= read -r name; do
+      case "$name" in .*) continue ;; esac
+      [ -d "$dir/$name" ] || continue
+      grep -qF -e "\"$name\"" -e "/$name\"" "$dir/extensions.json" || echo "$dir/$name"
+    done
+}
+
+# Matches the executable, since any command line may mention the path. Skips the copy an
+# extension's test run downloads, which has its own extensions.
+# No `grep -q`: its early exit would fail the pipe, which reads as not running.
+running() { ps -axo comm= | grep -F "/$1.app/Contents/" | grep -vF /.vscode-test/ >/dev/null; }
+
+list_editors() {
+  local app dir support
+  while IFS='|' read -r app dir support; do
+    # An open window may still load files from the version it started with.
+    if [ $apply -eq 1 ] && running "$app"; then
+      echo "code-gc: $app is running; quit it to remove its old extensions" >&2
+    else
+      obsolete_extensions "$dir"
+    fi
+    [ -d "$support/CachedExtensionVSIXs" ] && echo "$support/CachedExtensionVSIXs"
+  done <<<"$editors"
+  return 0
+}
+
+list_caches() {
+  local c="$HOME/Library/Caches" d
+  for d in "$c"/{Yarn,pip,pipenv,pnpm,go-build,Homebrew} "$c"/*ShipIt* "$c"/*updater* \
+    "$HOME"/.cache/{uv,pip,yarn} "$HOME/.npm/_cacache"; do
+    [ -d "$d" ] && echo "$d"
+  done
+  return 0
+}
+
+# Where bloat collects outside ROOT. A dir that holds a ROOT is left to the other commands.
+list_big() {
+  local d r
+  for d in "$HOME"/.[!.]* "$HOME"/.cache/* "$HOME"/.local/share/* \
+    "$HOME"/Library/Caches/* "$HOME/Library/Application Support"/*; do
+    [ -d "$d" ] && [ ! -L "$d" ] || continue
+    case "$d" in "$HOME/.cache" | "$HOME/.local" | "$HOME/.Trash") continue ;; esac
+    for r in "${roots[@]}"; do case "$r/" in "$d"/*) continue 2 ;; esac; done
+    echo "$d"
+  done
+}
+
 main_branch() {
   local b
   b=$(git -C "$1" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')
   if [ -n "$b" ] && git -C "$1" show-ref -q --verify "refs/heads/$b"; then echo "$b"; return; fi
   for b in main master; do
     git -C "$1" show-ref -q --verify "refs/heads/$b" && { echo "$b"; return; }
+  done
+}
+
+report_or_remove() { if [ $apply -eq 1 ]; then remove; echo "removed"; else sized; fi; }
+
+cmd_editors() { list_editors | report_or_remove; }
+cmd_caches() { list_caches | report_or_remove; }
+
+cmd_big() {
+  local kb path
+  list_big | kilobytes | while IFS=$'\t' read -r kb path; do
+    [ "$kb" -ge $((min_gb * 1048576)) ] || break
+    printf '%s\t%s\n' "$(human "$kb")" "$path"
   done
 }
 
@@ -174,7 +261,8 @@ cmd_deps() {
   if [ $apply -eq 1 ]; then list_deps | remove; echo "removed"; else list_deps | sized; fi
 }
 
-# `git cherry` counts patches missing from main, so squash- or cherry-picked work reads as 0.
+# `git cherry` compares patch by patch: a cherry-picked commit reads as merged, but a squash
+# of several commits doesn't.
 cmd_worktrees() {
   printf 'size\tunmerged\tdirty\tbranch\tpath\n'
   list_repos | while IFS= read -r repo; do
@@ -199,29 +287,51 @@ cmd_scratch() {
   if [ $apply -eq 1 ]; then list_scratch | remove; echo "removed"; else list_scratch | sized; fi
 }
 
+# Prints once per repo, so parallel repos don't interleave.
+repo_branches() {
+  local repo=$1 main current merged out
+  main=$(main_branch "$repo")
+  [ -z "$main" ] && return 0
+  current=$(git -C "$repo" branch --show-current)
+  merged=$(git -C "$repo" branch --format='%(refname:short)' --merged "$main" |
+    grep -vxF -e "$main" -e "${current:-$main}" -e main -e master)
+  [ -z "$merged" ] && return 0
+  out="$repo ($main):"$'\n'"$(echo "$merged" | sed 's/^/  /')"
+  # -d, never -D: git re-checks each branch against its upstream too.
+  [ "$apply" -eq 1 ] &&
+    out+=$'\n'$(echo "$merged" | xargs git -C "$repo" branch -d -q 2>&1 | grep '^error' | sed 's/^/  /')
+  printf '%s\n' "$out"
+}
+
 cmd_branches() {
-  list_repos | while IFS= read -r repo; do
-    main=$(main_branch "$repo")
-    [ -z "$main" ] && continue
-    current=$(git -C "$repo" branch --show-current)
-    merged=$(git -C "$repo" branch --format='%(refname:short)' --merged "$main" |
-      grep -vxF -e "$main" -e "${current:-$main}" -e main -e master)
-    [ -z "$merged" ] && continue
-    echo "$repo ($main):"
-    echo "$merged" | sed 's/^/  /'
-    # -d, never -D: git re-checks each branch against its upstream too.
-    [ $apply -eq 1 ] && echo "$merged" | xargs git -C "$repo" branch -d -q 2>&1 | grep '^error' | sed 's/^/  /'
-  done
+  export apply
+  export -f repo_branches main_branch
+  list_repos | tr '\n' '\0' | xargs -0 -P "$jobs" -n 1 bash -c 'repo_branches "$1"' _
   return 0
 }
 
+list_worktrees() {
+  list_repos | while IFS= read -r r; do
+    git -C "$r" worktree list --porcelain 2>/dev/null | awk 'NR>1 && /^worktree /{print substr($0,10)}'
+  done
+}
+
 cmd_survey() {
+  local out
+  out=$(mktemp -d)
   days=${days:-30}
-  printf 'rust targets\t%s\n' "$(list_targets | sized | tail -1 | cut -f1)"
-  printf 'stale deps (%sd)\t%s\n' "$days" "$(list_deps | sized | tail -1 | cut -f1)"
-  printf 'linked worktrees\t%s\n' "$(list_repos | while IFS= read -r r; do
-    git -C "$r" worktree list --porcelain | awk 'NR>1 && /^worktree /{print substr($0,10)}'; done | sized | tail -1 | cut -f1)"
-  printf 'claude scratch (idle 1d)\t%s\n' "$(days=1; tmp=$(mktemp); list_scratch | sized | tail -1 | cut -f1; rm -f "$tmp")"
+  row() { "$2" | kilobytes | awk -v n="$1" '{ k += $1 } END { printf "%d\t%s\n", k, n }' >"$out/$2"; }
+  row 'rust targets' list_targets &
+  row "stale deps (${days}d)" list_deps &
+  row 'linked worktrees' list_worktrees &
+  row 'old editor extensions' list_editors &
+  row 'download caches' list_caches &
+  (days=1; tmp=$out/caches; row 'claude scratch (idle 1d)' list_scratch) &
+  wait
+  cat "$out"/list_* | sort -rn | while IFS=$'\t' read -r kb name; do
+    printf '%s\t%s\n' "$name" "$(human "$kb")"
+  done
+  rm -rf "$out"
 }
 
 cmd=${1:-}
@@ -236,6 +346,9 @@ case "$cmd" in
   worktrees) cmd_worktrees ;;
   branches) cmd_branches ;;
   scratch) cmd_scratch ;;
+  editors) cmd_editors ;;
+  caches) cmd_caches ;;
+  big) cmd_big ;;
   -h|--help|help) usage ;;
   *) echo "code-gc: unknown command $cmd" >&2; usage >&2; exit 2 ;;
 esac
