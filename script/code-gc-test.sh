@@ -71,6 +71,52 @@ check "worktrees: unmerged + dirty counted" "$out" "$(printf '1\t1\twip\t')"
 check "worktrees: cherry-picked reads as merged" "$out" "$(printf '0\t0\tsquashed\t')"
 refute "worktrees: skips primary" "$out" "$(printf '\tmain\t')"
 
+# A squash of several commits matches no patch in main, so only the PR shows it merged.
+# This gh knows one PR: number 7, for branch many, holding commit $GH_COMMIT.
+mkdir -p "$tmp/gh"
+cat >"$tmp/gh/gh" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in *"--head many --state merged"*"$GH_COMMIT"*) echo 7 ;; esac
+EOF
+chmod +x "$tmp/gh/gh"
+path=$PATH
+export PATH="$tmp/gh:$PATH"
+many="$g/.claude/worktrees/many"
+git -C "$g" worktree add -q -b many "$many" main
+commit() { echo "$1" >"$many/$1" && git -C "$many" add "$1" && git -C "$many" commit -q -m "$1"; }
+commit d && commit e
+export GH_COMMIT=$(git -C "$g" rev-parse many)
+git -C "$g" worktree add -q -b fresh "$g/.claude/worktrees/fresh" main
+
+out=$("$gc" worktrees "$root")
+check "worktrees: a merged PR reads as merged" "$out" "$(printf '0\t0\tmany\t')"
+check "worktrees: other branches still count" "$out" "$(printf '1\t1\twip\t')"
+
+export CODE_GC_MIN_FREE=0
+hook() { (cd "$1" && "$gc" hook); }
+silent() { # name, dir
+  local out; out=$(hook "$2" 2>&1)
+  if [ -z "$out" ]; then echo "ok   $1"; else echo "FAIL $1: $out"; failures=$((failures + 1)); fi
+}
+out=$(hook "$g")
+check "hook: names a finished worktree" "$out" "branch many: "
+check "hook: tells the user" "$out" '"systemMessage":"Worktrees whose PR has merged: many (#7).'
+refute "hook: skips a new worktree" "$out" "fresh"
+printf '%s' "$out" | python3 -m json.tool >/dev/null && echo "ok   hook: prints valid JSON" || { echo "FAIL hook: invalid JSON"; failures=$((failures + 1)); }
+silent "hook: skips the worktree it runs in" "$many"
+echo f >"$many/f"
+silent "hook: skips a dirty worktree" "$g"
+rm "$many/f"
+git -C "$g" worktree lock "$many"
+silent "hook: skips a locked worktree" "$g"
+git -C "$g" worktree unlock "$many"
+commit h
+silent "hook: skips commits the PR doesn't hold" "$g"
+silent "hook: silent outside a repo" "$tmp"
+out=$(CODE_GC_MIN_FREE=99999999 hook "$tmp")
+check "hook: warns when the disk is nearly full" "$out" "GB of disk is free"
+export PATH=$path
+
 out=$("$gc" branches "$root")
 check "branches: lists merged" "$out" "  merged"
 refute "branches: skips unmerged" "$out" "  wip"
