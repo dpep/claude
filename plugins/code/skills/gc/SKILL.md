@@ -99,9 +99,11 @@ code-gc worktrees <root>
 ```
 
 `unmerged` counts commits whose *patch* is not in main (`git cherry`), so a
-cherry-picked branch reads 0 even though `--merged` would miss it. A squash of
-several commits still reads as unmerged; its PR settles that. `?` means a
-detached worktree, or a repo with no main branch to compare with.
+cherry-picked branch reads 0 even though `--merged` would miss it. A branch
+whose merged PR holds its last commit also reads 0, which covers squash merges.
+That needs `gh`; without it, a squash of several commits reads as unmerged. A
+worktree nobody has committed to yet reads 0 too, so check it isn't new. `?`
+means a detached worktree, or a repo with no main branch to compare with.
 
 | unmerged | dirty | Action |
 | --- | --- | --- |
@@ -113,6 +115,9 @@ A locked worktree needs `git worktree remove -f -f`; only do that once it
 classifies as 0/0. For a repo that needs the full PR-aware treatment (open vs
 closed-unmerged PRs, remote containment), use the git skill's
 [optimize](../git/optimize.md) subskill, steps 5–6.
+
+A SessionStart hook (`code-gc hook`) names the current repo's worktrees whose PR
+has merged, and says when under 20 GB of disk is free. It never deletes.
 
 ## 4. Branches
 

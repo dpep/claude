@@ -35,7 +35,8 @@ Programming workflow & code-navigation skills. The `rq` and `gqls` skills drive 
   `target/` dirs, stale `node_modules`/virtualenvs, finished agent worktrees and
   merged branches. Beyond the checkouts: Claude session scratch, old VS Code /
   Cursor extensions, and package/updater caches. Drives `code-gc`, a bash script
-  in `bin/` that only reports unless given `--apply`.
+  in `bin/` that only reports unless given `--apply`. At session start, a hook
+  names worktrees whose PR has merged and warns when the disk is nearly full.
 - **observability** — dig through production telemetry (traces, logs, metrics,
   continuous profiles, Datadog) for evidence for or against a hypothesis, or,
   when the evidence doesn't exist, name the instrumentation that would produce

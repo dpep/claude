@@ -15,7 +15,8 @@ usage: code-gc <command> [options] [ROOT...]     (ROOT defaults to .)
   deps      [--days N] [--apply]
                              node_modules / venv / .venv in projects with no
                              source edit in N days (default 30)
-  worktrees                  linked worktrees: size, branch, unmerged patches, dirty files
+  worktrees                  linked worktrees: size, branch, unmerged patches, dirty files.
+                             Asks gh whether the branch's PR merged
   branches  [--apply]        local branches whose tip is an ancestor of the main branch;
                              --apply uses `git branch -d`, which may still refuse some
   editors   [--apply]        VS Code / Cursor extension versions the editor has marked
@@ -30,11 +31,15 @@ usage: code-gc <command> [options] [ROOT...]     (ROOT defaults to .)
                              caches (a dir holding CACHEDIR.TAG, e.g. a CARGO_TARGET_DIR)
                              and SQLite files over 50 MB. Logs and notes stay
 
+  hook                       SessionStart hook: names this repo's worktrees whose PR has
+                             merged, and says when the disk is nearly full
+
 Without --apply nothing is deleted. editors, caches and scratch ignore ROOT.
 
 CODE_GC_BIN_DIRS   where `targets` looks for symlinked binaries (space-separated)
 CODE_GC_SCRATCH    where `scratch` looks
 CODE_GC_EDITORS    what `editors` checks: one "app|extensions dir|support dir" per line
+CODE_GC_MIN_FREE   free GB below which `hook` warns (default 20)
 CODE_GC_JOBS       how many dirs to size, or repos `branches` reads, at once (default 8);
                    `survey` allows that many per category
 EOF
@@ -261,24 +266,84 @@ cmd_deps() {
   if [ $apply -eq 1 ]; then list_deps | remove; echo "removed"; else list_deps | sized; fi
 }
 
+# "path<TAB>locked (0 or 1)<TAB>branch" for each linked worktree of a repo; no branch if detached.
+linked_worktrees() {
+  git -C "$1" worktree list --porcelain 2>/dev/null |
+    awk '/^worktree /{w=substr($0,10); b=""; l=0} /^branch /{b=substr($0,19)} /^locked/{l=1}
+         /^$/{if(n++) print w "\t" l "\t" b; w=""} END{if(n && w!="") print w "\t" l "\t" b}'
+}
+
+# The number of the merged PR that holds a worktree's last commit, if there is one.
+merged_pr() {
+  local head
+  head=$(git -C "$1" rev-parse HEAD 2>/dev/null) || return 0
+  (cd "$1" && GH_PROMPT_DISABLED=1 gh pr list --head "$2" --state merged --limit 5 --json number,commits \
+    --jq "map(select(any(.commits[]; .oid == \"$head\")))[0].number // empty") 2>/dev/null </dev/null
+}
+
 # `git cherry` compares patch by patch: a cherry-picked commit reads as merged, but a squash
-# of several commits doesn't.
+# of several commits doesn't, so the branch's PR has the last word.
 cmd_worktrees() {
   printf 'size\tunmerged\tdirty\tbranch\tpath\n'
   list_repos | while IFS= read -r repo; do
     main=$(main_branch "$repo")
-    git -C "$repo" worktree list --porcelain 2>/dev/null |
-      awk '/^worktree /{w=substr($0,10)} /^branch /{b=substr($0,19)} /^detached/{b=""} /^$/{if(n++) print w "\t" b; w=""; b=""} END{if(n && w!="") print w "\t" b}' |
-      while IFS=$'\t' read -r wt branch; do
+    linked_worktrees "$repo" |
+      while IFS=$'\t' read -r wt _ branch; do
         [ -d "$wt" ] || continue
         unmerged=?
         if [ -n "$main" ] && [ -n "$branch" ]; then
           unmerged=$(git -C "$repo" cherry "$main" "$branch" 2>/dev/null | grep -c '^[+]')
+          [ "$unmerged" -gt 0 ] && [ -n "$(merged_pr "$wt" "$branch")" ] && unmerged=0
         fi
         dirty=$(git -C "$wt" status --porcelain 2>/dev/null | wc -l | tr -d ' ')
         printf '%s\t%s\t%s\t%s\t%s\n' "$(human "$(du -sk "$wt" | cut -f1)")" "$unmerged" "$dirty" "${branch:-(detached)}" "$wt"
       done
   done
+}
+
+# A merged PR is the only proof that a worktree is finished: a new one has nothing unmerged
+# either. A locked one is in use by an agent. Prints "PR<TAB>branch<TAB>path".
+finished_worktrees() {
+  local here out n=0 wt locked branch pr
+  here=$(git rev-parse --show-toplevel 2>/dev/null) || return 0
+  out=$(mktemp -d)
+  while IFS=$'\t' read -r wt locked branch; do
+    [ "$locked" = 0 ] && [ -n "$branch" ] && [ -d "$wt" ] && [ "$wt" != "$here" ] || continue
+    n=$((n + 1))
+    (
+      pr=$(merged_pr "$wt" "$branch")
+      [ -n "$pr" ] && [ -z "$(git -C "$wt" status --porcelain 2>&1)" ] &&
+        printf '%s\t%s\t%s\n' "$pr" "$branch" "$wt" >"$out/$n"
+    ) &
+  done < <(linked_worktrees "$here")
+  wait
+  cat "$out"/* 2>/dev/null
+  rm -rf "$out"
+}
+
+# Escapes stdin for use inside a JSON string.
+json_escape() {
+  sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\t' ' ' | awk '{ printf "%s%s", (NR > 1 ? "\\n" : ""), $0 }'
+}
+
+# Runs at every session start, so it only reads what's quick. Silent when all is well.
+cmd_hook() {
+  local finished free said= told=
+  finished=$(finished_worktrees)
+  if [ -n "$finished" ]; then
+    said="Worktrees whose PR has merged: $(echo "$finished" | awk -F'\t' '{ printf "%s%s (#%s)", (NR > 1 ? ", " : ""), $2, $1 }'). Ask Claude to remove them."
+    told="These linked worktrees are finished: a merged PR holds every commit, and they have no uncommitted files. Offer to remove them, but wait for a yes, since another session may be using one. For each: git worktree remove <path>, then git branch -D <branch>.
+$(echo "$finished" | awk -F'\t' '{ printf "- PR #%s, branch %s: %s\n", $1, $2, $3 }')"
+  fi
+  free=$(df -Pk "$HOME" 2>/dev/null | awk 'NR == 2 { print int($4 / 1048576) }')
+  if [ -n "$free" ] && [ "$free" -lt "${CODE_GC_MIN_FREE:-20}" ]; then
+    said="${said:+$said }Only $free GB of disk is free. Ask Claude to clean up with the gc skill."
+    told="${told:+$told
+}Only $free GB of disk is free, and no command can run once it's full. Offer the gc skill: code-gc scratch (idle Claude sessions' build caches) and code-gc targets usually free the most."
+  fi
+  [ -z "$told" ] && return 0
+  printf '{"systemMessage":"%s","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' \
+    "$(printf '%s\n' "$said" | json_escape)" "$(printf '%s\n' "$told" | json_escape)"
 }
 
 cmd_scratch() {
@@ -346,6 +411,7 @@ case "$cmd" in
   worktrees) cmd_worktrees ;;
   branches) cmd_branches ;;
   scratch) cmd_scratch ;;
+  hook) cmd_hook ;;
   editors) cmd_editors ;;
   caches) cmd_caches ;;
   big) cmd_big ;;

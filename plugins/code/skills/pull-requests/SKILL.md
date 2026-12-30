@@ -174,3 +174,23 @@ child first: `gh pr edit <child> --base main`.
 
 To recover: push the old base branch back, reset the child's head to its
 pre-close sha, reopen, retarget, then push the new head.
+
+## After the merge
+
+Clean up as soon as you learn a PR merged, whether you merged it or someone else
+did. A finished worktree keeps its build output, often gigabytes of it.
+
+1. **Check nothing is left behind.** The PR should hold the branch's last commit,
+   and `git -C <path> status --porcelain` should print nothing:
+
+   ```bash
+   gh pr view <num> --json state,commits --jq '.state, .commits[-1].oid'
+   git rev-parse <branch>
+   ```
+
+2. **Remove its worktree**, which takes the build output with it:
+   `git worktree remove <path>`. Never `--force`: a refusal means there are
+   changes to look at. Leave one that another session or agent is using.
+3. **Delete the local branch:** `git branch -D <branch>`. After a squash or
+   rebase merge `-d` refuses, which is why step 1 comes first.
+4. **Remove the scratch you made for it:** clones, build dirs, copied data.
