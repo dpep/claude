@@ -31,7 +31,8 @@ Programming workflow & code-navigation skills. The `rq` and `gqls` skills drive 
   `-J/--ndjson` like the other CLIs. A bash script shipped in this
   plugin's `bin/` (on PATH inside Claude Code sessions); `make install` at the
   repo root links it into `~/.claude/bin` for regular shells.
-- **gc** — reclaim disk across every checkout under a directory: Rust
+- **gc** — clean up after finished work: this repo's stale branches and worktrees
+  first, then disk across every checkout under a directory: Rust
   `target/` dirs, stale `node_modules`/virtualenvs, finished agent worktrees and
   merged branches. Beyond the checkouts: Claude session scratch, old VS Code /
   Cursor extensions, and package/updater caches. Drives `code-gc`, a bash script

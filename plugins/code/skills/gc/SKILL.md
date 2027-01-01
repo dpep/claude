@@ -1,6 +1,6 @@
 ---
 name: gc
-description: Reclaim disk space from a machine full of code checkouts — Rust target/ dirs, stale node_modules and virtualenvs, abandoned agent worktrees, Claude session scratch, merged branches, old VS Code / Cursor extension versions, and package-manager / app-updater caches. Use for "free up disk space", "my disk is full", "clean up old builds", "what's bloating my code dir", "why is VS Code using so much disk", "delete old editor extensions", or a periodic sweep. Drives the `code-gc` script; per-repo git judgement calls hand off to the git skill's optimize subskill.
+description: Clean up after finished work — the current project's stale branches and worktrees first, then disk space across a machine full of code checkouts, from Rust target/ dirs, stale node_modules and virtualenvs, abandoned agent worktrees and Claude session scratch to old VS Code / Cursor extension versions and package-manager / app-updater caches. Use for "clean up this repo", "remove old branches / worktrees", "free up disk space", "my disk is full", "clean up old builds", "what's bloating my code dir", "why is VS Code using so much disk", "delete old editor extensions", or a periodic sweep. Drives the `code-gc` script; per-repo git judgement calls hand off to the git skill's optimize subskill.
 ---
 
 # gc
@@ -30,7 +30,61 @@ code-gc scratch   [--days N] [--apply]      Claude session scratch idle N days (
 
 ROOT defaults to `.`; pass the directory your checkouts live under (e.g. `~/code`).
 
-## 1. Measure
+## 1. This project first
+
+Start with the repo you're in, whatever the request covers: its worktrees and
+branches are what the session just finished with, and you know which are done.
+
+```bash
+git fetch --prune && git worktree prune
+code-gc worktrees                 # both default to the current repo
+code-gc branches
+git branch -vv                    # [gone]: merged or deleted upstream
+git stash list
+du -sh .[!.]* * | sort -rh | head # build output and test caches
+```
+
+A VS Code extension's `.vscode-test/` keeps every VS Code it ever tested in,
+nearly 1 GB each; only the newest is needed.
+
+Classify what they list with the rules below, show what would go, and remove it
+after one yes. Name each stash and each branch that exists only here, and ask.
+
+Then go on to the whole machine if the user asked for that (`full`, "my disk is
+full") or is short of space. Otherwise say what `code-gc survey` found and offer.
+
+### Worktrees
+
+`unmerged` counts commits whose *patch* is not in main (`git cherry`), so a
+cherry-picked branch reads 0 even though `--merged` would miss it. A branch
+whose merged PR holds its last commit also reads 0, which covers squash merges.
+That needs `gh`; without it, a squash of several commits reads as unmerged. A
+worktree nobody has committed to yet reads 0 too, so check it isn't new. `?`
+means a detached worktree, or a repo with no main branch to compare with.
+
+| unmerged | dirty | Action |
+| --- | --- | --- |
+| 0 | 0 | remove: `git -C <repo> worktree remove <path>`, then `git branch -D <branch>` |
+| > 0 or `?` | any | keep, and ask the user; its `target/` can still go |
+| any | > 0 | same |
+
+A locked worktree needs `git worktree remove -f -f`; only do that once it
+classifies as 0/0. For a repo that needs the full PR-aware treatment (open vs
+closed-unmerged PRs, remote containment), use the git skill's
+[optimize](../git/optimize.md) subskill, steps 5–6.
+
+A SessionStart hook (`code-gc hook`) names the current repo's worktrees whose PR
+has merged, and says when under 20 GB of disk is free. It never deletes.
+
+### Branches
+
+`code-gc branches --apply` uses `git branch -d`, which also refuses a branch with
+commits its own upstream lacks (or `HEAD`, if it has no upstream), or one checked
+out in a worktree. Those errors are git being careful, not failures.
+Squash-merged branches do not show up here; the optimize subskill finds those
+through their PRs.
+
+## 2. Measure the machine
 
 ```bash
 df -h /System/Volumes/Data      # macOS; `df -h /` elsewhere
@@ -56,7 +110,7 @@ disposable just because it sits in `~/.cache`.
 runs at all. Hand the user the `code-gc … --apply` lines to run in another
 terminal, then carry on once there's room.
 
-## 2. Regenerable — delete after one confirmation
+## 3. Regenerable — delete after one confirmation
 
 Present the list with sizes, get a single yes, then apply.
 
@@ -92,45 +146,14 @@ Present the list with sizes, get a single yes, then apply.
   downloaded app updates.
 - Leave `~/.cargo/registry` unless space is desperate — every crate re-downloads.
 
-## 3. Worktrees — classify, then remove
+## 4. Other repos' worktrees and branches
 
 ```bash
 code-gc worktrees <root>
+code-gc branches <root>
 ```
 
-`unmerged` counts commits whose *patch* is not in main (`git cherry`), so a
-cherry-picked branch reads 0 even though `--merged` would miss it. A branch
-whose merged PR holds its last commit also reads 0, which covers squash merges.
-That needs `gh`; without it, a squash of several commits reads as unmerged. A
-worktree nobody has committed to yet reads 0 too, so check it isn't new. `?`
-means a detached worktree, or a repo with no main branch to compare with.
-
-| unmerged | dirty | Action |
-| --- | --- | --- |
-| 0 | 0 | remove: `git -C <repo> worktree remove <path>`, then `git branch -D <branch>` |
-| > 0 or `?` | any | keep; reclaim its `target/` (step 2 already found it) and ask the user |
-| any | > 0 | same |
-
-A locked worktree needs `git worktree remove -f -f`; only do that once it
-classifies as 0/0. For a repo that needs the full PR-aware treatment (open vs
-closed-unmerged PRs, remote containment), use the git skill's
-[optimize](../git/optimize.md) subskill, steps 5–6.
-
-A SessionStart hook (`code-gc hook`) names the current repo's worktrees whose PR
-has merged, and says when under 20 GB of disk is free. It never deletes.
-
-## 4. Branches
-
-```bash
-code-gc branches <root>           # preview
-code-gc branches --apply <root>
-```
-
-`--apply` uses `git branch -d`, which also refuses a branch with commits its own
-upstream lacks (or `HEAD`, if it has no upstream), or one checked out in a
-worktree. Those errors are git being careful, not failures.
-Squash-merged branches do not show up here; the optimize subskill finds those
-through their PRs.
+The rules in step 1 hold, with more care: another session may be working in one.
 
 ## 5. Report
 
