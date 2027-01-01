@@ -9,8 +9,10 @@ usage: code-gc <command> [options] [ROOT...]     (ROOT defaults to .)
 
   survey    [--days N]       one total per category, biggest first (all but branches and
                              big); --days applies to deps
-  targets   [--apply]        Rust target/ dirs (a Cargo.toml beside them), plus any
-                             installed binary symlinked into one ("relink" lines);
+  rust      [--days N] [--apply]
+                             Rust target/ dirs (a Cargo.toml beside them), plus any
+                             installed binary symlinked into one ("relink" lines).
+                             --days: only those with no file changed in N days;
                              --apply first swaps each such link for a copy
   deps      [--days N] [--apply]
                              node_modules / venv / .venv in projects with no
@@ -36,7 +38,7 @@ usage: code-gc <command> [options] [ROOT...]     (ROOT defaults to .)
 
 Without --apply nothing is deleted. editors, caches and scratch ignore ROOT.
 
-CODE_GC_BIN_DIRS   where `targets` looks for symlinked binaries (space-separated)
+CODE_GC_BIN_DIRS   where `rust` looks for symlinked binaries (space-separated)
 CODE_GC_SCRATCH    where `scratch` looks
 CODE_GC_EDITORS    what `editors` checks: one "app|extensions dir|support dir" per line
 CODE_GC_MIN_FREE   free GB below which `hook` warns (default 20)
@@ -94,10 +96,15 @@ remove() {
   while IFS= read -r path; do rm -rf "$path"; done
 }
 
-list_targets() {
+# Every target/, or with --days only those nothing was built in for N days.
+list_rust() {
   find "${roots[@]}" \( -name node_modules -o -name .git \) -prune -o \
     -type d -name target -prune -print 2>/dev/null |
-    while IFS= read -r t; do [ -f "$(dirname "$t")/Cargo.toml" ] && echo "$t"; done
+    while IFS= read -r t; do
+      [ -f "$(dirname "$t")/Cargo.toml" ] || continue
+      [ -n "$days" ] && [ -n "$(find "$t" -type f -mtime "-$days" -print -quit 2>/dev/null)" ] && continue
+      echo "$t"
+    done
 }
 
 bin_dirs=${CODE_GC_BIN_DIRS:-"$HOME/.claude/bin $HOME/.local/bin $HOME/bin $HOME/.cargo/bin /usr/local/bin /opt/homebrew/bin"}
@@ -248,9 +255,9 @@ cmd_big() {
   done
 }
 
-cmd_targets() {
+cmd_rust() {
   local targets links=
-  targets=$(list_targets)
+  targets=$(list_rust)
   [ -n "$targets" ] && links=$(echo "$targets" | linked_into)
   if [ $apply -eq 1 ]; then
     [ -n "$links" ] && echo "$links" | detach
@@ -339,7 +346,7 @@ $(echo "$finished" | awk -F'\t' '{ printf "- PR #%s, branch %s: %s\n", $1, $2, $
   if [ -n "$free" ] && [ "$free" -lt "${CODE_GC_MIN_FREE:-20}" ]; then
     said="${said:+$said }Only $free GB of disk is free. Ask Claude to clean up with the gc skill."
     told="${told:+$told
-}Only $free GB of disk is free, and no command can run once it's full. Offer the gc skill: code-gc scratch (idle Claude sessions' build caches) and code-gc targets usually free the most."
+}Only $free GB of disk is free, and no command can run once it's full. Offer the gc skill: code-gc scratch (idle Claude sessions' build caches) and code-gc rust usually free the most."
   fi
   [ -z "$told" ] && return 0
   printf '{"systemMessage":"%s","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' \
@@ -386,7 +393,7 @@ cmd_survey() {
   out=$(mktemp -d)
   days=${days:-30}
   row() { "$2" | kilobytes | awk -v n="$1" '{ k += $1 } END { printf "%d\t%s\n", k, n }' >"$out/$2"; }
-  row 'rust targets' list_targets &
+  (days=; row 'rust targets' list_rust) &
   row "stale deps (${days}d)" list_deps &
   row 'linked worktrees' list_worktrees &
   row 'old editor extensions' list_editors &
@@ -406,7 +413,7 @@ parse "$@"
 
 case "$cmd" in
   survey) cmd_survey ;;
-  targets) cmd_targets ;;
+  rust) cmd_rust ;;
   deps) cmd_deps ;;
   worktrees) cmd_worktrees ;;
   branches) cmd_branches ;;

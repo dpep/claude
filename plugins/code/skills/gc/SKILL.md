@@ -13,7 +13,9 @@ hold real work — worktrees and branches — get checked first.
 
 ```
 code-gc survey    [--days N] [ROOT...]      one total per category, biggest first
-code-gc targets   [--apply] [ROOT...]       Rust target/ dirs (Cargo.toml beside them)
+code-gc rust      [--days N] [--apply] [ROOT...]
+                                            Rust target/ dirs (Cargo.toml beside them);
+                                            --days: only those not built in for N days
 code-gc deps      [--days N] [--apply] [ROOT...]
                                             node_modules / venv / .venv in projects
                                             with no source edit in N days (default 30)
@@ -116,14 +118,14 @@ Present the list with sizes, get a single yes, then apply.
 
 | What | Find | Reclaim |
 | --- | --- | --- |
-| Rust build output | `code-gc targets <root>` | `code-gc targets --apply <root>` |
+| Rust build output | `code-gc rust <root>` | `code-gc rust --apply <root>` |
 | Stale dependencies | `code-gc deps <root>` | `code-gc deps --apply <root>` |
 | Claude session scratch | `code-gc scratch` | `code-gc scratch --apply` |
 | Old editor extensions | `code-gc editors` | `code-gc editors --apply` |
 | Package and updater caches | `code-gc caches` | `code-gc caches --apply` |
 | Old Homebrew versions | `brew cleanup -n` | `brew cleanup --prune=all -s` |
 
-- `targets` only matches a `target/` with a `Cargo.toml` beside it, so a Maven
+- `rust` only matches a `target/` with a `Cargo.toml` beside it, so a Maven
   or unrelated `target/` is never touched. The cost of deleting is one rebuild.
 - **`relink` lines are tools installed as a symlink into `target/release/`**
   (a `make install` that runs `ln -s`). Deleting the target would break them

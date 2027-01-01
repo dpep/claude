@@ -53,11 +53,11 @@ git -C "$g" worktree add -q "$g/.claude/worktrees/sq" squashed
 mkdir -p "$tmp/bin" && ln -s "$root/crate/target/debug/big" "$tmp/bin/big"
 export CODE_GC_BIN_DIRS="$tmp/bin"
 
-out=$("$gc" targets "$root")
-check "targets: finds cargo target" "$out" "$root/crate/target"
-check "targets: flags binaries linked into it" "$out" "$(printf 'relink\t%s' "$tmp/bin/big")"
-refute "targets: ignores non-cargo target" "$out" "$root/site/target"
-check "targets: prints total" "$out" "total"
+out=$("$gc" rust "$root")
+check "rust: finds cargo target" "$out" "$root/crate/target"
+check "rust: flags binaries linked into it" "$out" "$(printf 'relink\t%s' "$tmp/bin/big")"
+refute "rust: ignores non-cargo target" "$out" "$root/site/target"
+check "rust: prints total" "$out" "total"
 
 out=$("$gc" deps "$root")
 check "deps: finds stale project" "$out" "$root/old-js/node_modules"
@@ -121,13 +121,20 @@ out=$("$gc" branches "$root")
 check "branches: lists merged" "$out" "  merged"
 refute "branches: skips unmerged" "$out" "  wip"
 
-"$gc" targets "$root" >/dev/null
+# --days keeps a target/ anything was built in recently.
+mkdir -p "$root/idle-crate/target/debug" && touch "$root/idle-crate/Cargo.toml" "$root/idle-crate/target/debug/old"
+age "$root/idle-crate/target"
+out=$("$gc" rust --days 7 --apply "$root")
+[ ! -d "$root/idle-crate/target" ] && [ -d "$root/crate/target" ] && echo "ok   rust --days: only the idle one goes" || { echo "FAIL rust --days"; failures=$((failures + 1)); }
+refute "rust --days: leaves a live crate's installed link" "$out" "copied"
+
+"$gc" rust "$root" >/dev/null
 [ -d "$root/crate/target" ] && echo "ok   dry run deletes nothing" || { echo "FAIL dry run deleted"; failures=$((failures + 1)); }
 
-out=$("$gc" targets --apply "$root")
-[ ! -d "$root/crate/target" ] && [ -d "$root/site/target" ] && echo "ok   targets --apply" || { echo "FAIL targets --apply"; failures=$((failures + 1)); }
-[ ! -L "$tmp/bin/big" ] && [ "$(cat "$tmp/bin/big" 2>/dev/null)" = binary ] && echo "ok   targets --apply: linked binary survives as a copy" || { echo "FAIL linked binary broken"; failures=$((failures + 1)); }
-check "targets --apply: says it copied" "$out" "$(printf 'copied\t%s' "$tmp/bin/big")"
+out=$("$gc" rust --apply "$root")
+[ ! -d "$root/crate/target" ] && [ -d "$root/site/target" ] && echo "ok   rust --apply" || { echo "FAIL rust --apply"; failures=$((failures + 1)); }
+[ ! -L "$tmp/bin/big" ] && [ "$(cat "$tmp/bin/big" 2>/dev/null)" = binary ] && echo "ok   rust --apply: linked binary survives as a copy" || { echo "FAIL linked binary broken"; failures=$((failures + 1)); }
+check "rust --apply: says it copied" "$out" "$(printf 'copied\t%s' "$tmp/bin/big")"
 
 "$gc" deps --apply "$root" >/dev/null
 [ ! -d "$root/old-js/node_modules" ] && [ -d "$root/live-py/venv" ] && echo "ok   deps --apply" || { echo "FAIL deps --apply"; failures=$((failures + 1)); }
