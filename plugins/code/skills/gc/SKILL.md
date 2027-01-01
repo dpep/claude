@@ -49,6 +49,10 @@ du -sh .[!.]* * | sort -rh | head # build output and test caches
 A VS Code extension's `.vscode-test/` keeps every VS Code it ever tested in,
 nearly 1 GB each; only the newest is needed.
 
+In a Rust project you're still working in, `cargo clean --workspace` drops its own
+output, old versions included, and keeps the compiled dependencies. `code-gc rust`
+removes the whole `target/`, so it suits idle projects.
+
 Classify what they list with the rules below, show what would go, and remove it
 after one yes. Name each stash and each branch that exists only here, and ask.
 
