@@ -36,7 +36,9 @@ usage: code-gc <command> [options] [ROOT...]     (ROOT defaults to .)
   hook                       SessionStart hook: names this repo's worktrees whose PR has
                              merged, and says when the disk is nearly full
 
-Without --apply nothing is deleted. editors, caches and scratch ignore ROOT.
+Without --apply nothing is deleted; --dry-run says so out loud, and beats --apply.
+With it, each path is printed as it goes, and the exit status is 1 if any wouldn't.
+editors, caches and scratch ignore ROOT.
 
 CODE_GC_BIN_DIRS   where `rust` looks for symlinked binaries (space-separated)
 CODE_GC_SCRATCH    where `scratch` looks
@@ -48,24 +50,32 @@ EOF
 }
 
 apply=0
+dry_run=0
 days=
 min_gb=1
 jobs=${CODE_GC_JOBS:-8}
 roots=()
+
+# An age that `find` can't read would make everything look idle.
+whole() {
+  case "$2" in '' | *[!0-9]*) echo "code-gc: $1 needs a whole number" >&2; exit 2 ;; esac
+}
 
 # Deleting only happens on an explicit --apply; everything else just reports.
 parse() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --apply) apply=1 ;;
-      --days) days=${2:?--days needs a number}; shift ;;
-      --min) min_gb=${2:?--min needs a number}; shift ;;
+      --dry-run) dry_run=1 ;;
+      --days) whole "$1" "${2:-}"; days=$2; shift ;;
+      --min) whole "$1" "${2:-}"; min_gb=$2; shift ;;
       -h|--help) usage; exit 0 ;;
       -*) echo "code-gc: unknown option $1" >&2; exit 2 ;;
       *) roots+=("$1") ;;
     esac
     shift
   done
+  [ $dry_run -eq 1 ] && apply=0
   [ ${#roots[@]} -eq 0 ] && roots=(.)
   # Absolute, so they compare against symlink destinations.
   local i
@@ -81,19 +91,33 @@ human() {
 # "KB<TAB>path" for each path on stdin, biggest first.
 kilobytes() { tr '\n' '\0' | xargs -0 -P "$jobs" -n 1 du -sk 2>/dev/null | sort -rn; }
 
-# "size<TAB>path" for each path on stdin, biggest first, then a total line.
-sized() {
-  local total=0 path kb
-  while IFS=$'\t' read -r kb path; do
-    total=$((total + kb))
-    printf '%s\t%s\n' "$(human "$kb")" "$path"
-  done < <(kilobytes)
-  printf '%s\ttotal\n' "$(human "$total")"
+# Days since anything under a path last changed.
+if stat -c %Y / >/dev/null 2>&1; then mtime=(stat -c %Y); else mtime=(stat -f %m); fi
+idle() {
+  local newest
+  newest=$(find "$1" -type f -exec "${mtime[@]}" {} + 2>/dev/null | sort -rn | head -1)
+  if [ -n "$newest" ]; then echo "idle $((($(date +%s) - newest) / 86400))d"; else echo "empty"; fi
 }
 
-remove() {
-  local path
-  while IFS= read -r path; do rm -rf "$path"; done
+# Lists each path on stdin, biggest first, then a total: "size<TAB>path", with the reason
+# it's there between them if $1 names a function that gives one. --apply deletes each too.
+report() {
+  local reason=${1:-} total=0 failed=0 rows kb path why verb
+  # Every reason is read before anything goes, since deleting changes them.
+  rows=$(kilobytes | while IFS=$'\t' read -r kb path; do
+    printf '%s\t%s\t%s\n' "$kb" "$path" "${reason:+$("$reason" "$path")}"
+  done)
+  while IFS=$'\t' read -r kb path why; do
+    [ -n "$path" ] || continue
+    verb=
+    if [ $apply -eq 1 ]; then
+      if rm -rf "$path"; then verb=$'deleted\t'; else verb=$'failed\t' failed=1; fi
+    fi
+    [ "$verb" = $'failed\t' ] || total=$((total + kb))
+    printf '%s%s\t%s%s\n' "$verb" "$(human "$kb")" "${why:+$why$'\t'}" "$path"
+  done <<<"$rows"
+  if [ $apply -eq 1 ]; then printf '%s\tfreed\n' "$(human "$total")"; else printf '%s\ttotal\n' "$(human "$total")"; fi
+  return $failed
 }
 
 # Every target/, or with --days only those nothing was built in for N days.
@@ -242,10 +266,8 @@ main_branch() {
   done
 }
 
-report_or_remove() { if [ $apply -eq 1 ]; then remove; echo "removed"; else sized; fi; }
-
-cmd_editors() { list_editors | report_or_remove; }
-cmd_caches() { list_caches | report_or_remove; }
+cmd_editors() { list_editors | report; }
+cmd_caches() { list_caches | report; }
 
 cmd_big() {
   local kb path
@@ -261,16 +283,15 @@ cmd_rust() {
   [ -n "$targets" ] && links=$(echo "$targets" | linked_into)
   if [ $apply -eq 1 ]; then
     [ -n "$links" ] && echo "$links" | detach
-    echo "$targets" | remove; echo "removed"
   else
     [ -n "$links" ] && echo "$links" | awk -F'\t' '{ printf "relink\t%s -> %s\n", $1, $2 }'
-    echo "$targets" | sized
   fi
+  echo "$targets" | report idle
 }
 
 cmd_deps() {
   days=${days:-30}
-  if [ $apply -eq 1 ]; then list_deps | remove; echo "removed"; else list_deps | sized; fi
+  list_deps | report
 }
 
 # "path<TAB>locked (0 or 1)<TAB>branch" for each linked worktree of a repo; no branch if detached.
@@ -353,10 +374,17 @@ $(echo "$finished" | awk -F'\t' '{ printf "- PR #%s, branch %s: %s\n", $1, $2, $
     "$(printf '%s\n' "$said" | json_escape)" "$(printf '%s\n' "$told" | json_escape)"
 }
 
+scratch_reason() {
+  local session=${1#"$scratch_base"/} kind=database
+  session=$(echo "$session" | cut -d/ -f1-2)
+  [ -d "$1" ] && kind="build cache"
+  echo "$kind, session $(idle "$scratch_base/$session")"
+}
+
 cmd_scratch() {
   days=${days:-1}
   tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
-  if [ $apply -eq 1 ]; then list_scratch | remove; echo "removed"; else list_scratch | sized; fi
+  list_scratch | report scratch_reason
 }
 
 # Prints once per repo, so parallel repos don't interleave.

@@ -9,7 +9,9 @@ Most of the bytes in a code directory are *regenerable*: build output,
 installed dependencies, caches. Those go after a single yes. The few things that
 hold real work — worktrees and branches — get checked first.
 
-`code-gc` does the finding. It is read-only unless given `--apply`.
+`code-gc` does the finding. It is read-only unless given `--apply`, which prints
+each path as it deletes it and exits 1 if any wouldn't go. `--dry-run` spells out
+the default, and beats `--apply`.
 
 ```
 code-gc survey    [--days N] [ROOT...]      one total per category, biggest first

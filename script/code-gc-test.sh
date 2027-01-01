@@ -121,11 +121,24 @@ out=$("$gc" branches "$root")
 check "branches: lists merged" "$out" "  merged"
 refute "branches: skips unmerged" "$out" "  wip"
 
+out=$("$gc" rust --dry-run --apply "$root")
+[ -d "$root/crate/target" ] && echo "ok   --dry-run beats --apply" || { echo "FAIL --dry-run deleted"; failures=$((failures + 1)); }
+
+# A bad --days would make every age check fail, and so everything look idle.
+out=$("$gc" rust --days 7d --apply "$root" 2>&1)
+[ $? -eq 2 ] && [ -d "$root/crate/target" ] && echo "ok   a bad --days deletes nothing" || { echo "FAIL bad --days"; failures=$((failures + 1)); }
+check "a bad --days says so" "$out" "--days needs a whole number"
+
 # --days keeps a target/ anything was built in recently.
 mkdir -p "$root/idle-crate/target/debug" && touch "$root/idle-crate/Cargo.toml" "$root/idle-crate/target/debug/old"
 age "$root/idle-crate/target"
+check "rust: says a live crate is fresh" "$("$gc" rust "$root")" "$(printf 'idle 0d\t%s' "$root/crate/target")"
 out=$("$gc" rust --days 7 --apply "$root")
 [ ! -d "$root/idle-crate/target" ] && [ -d "$root/crate/target" ] && echo "ok   rust --days: only the idle one goes" || { echo "FAIL rust --days"; failures=$((failures + 1)); }
+check "rust --days --apply: names what it deleted" "$(printf '%s' "$out" | grep '^deleted')" "$root/idle-crate/target"
+check "rust --days --apply: says how long it was idle" "$out" "d	$root/idle-crate/target"
+refute "rust --days --apply: doesn't name what it kept" "$out" "$root/crate/target"
+check "rust --days --apply: totals what it freed" "$out" "freed"
 refute "rust --days: leaves a live crate's installed link" "$out" "copied"
 
 "$gc" rust "$root" >/dev/null
@@ -159,11 +172,14 @@ export CODE_GC_SCRATCH="$sc"
 out=$("$gc" scratch)
 check "scratch: finds idle build cache" "$out" "$idle/lane-target"
 check "scratch: finds big DB" "$out" "$idle/index.db"
+check "scratch: says why a cache is listed" "$out" "build cache, session idle "
+check "scratch: says why a DB is listed" "$out" "database, session idle "
 refute "scratch: lists a DB inside a cache once" "$out" "cached.db"
 refute "scratch: skips small DB" "$out" "small.db"
 refute "scratch: skips live session" "$out" "$live"
 
-"$gc" scratch --apply >/dev/null
+out=$("$gc" scratch --apply)
+check "scratch --apply: names what it deleted" "$(printf '%s' "$out" | grep '^deleted')" "$idle/index.db"
 [ ! -e "$idle/lane-target" ] && [ ! -e "$idle/index.db" ] && [ -f "$idle/small.db" ] && [ -f "$idle/notes/FOLLOWUPS.md" ] && [ -d "$live/target" ] \
   && echo "ok   scratch --apply" || { echo "FAIL scratch --apply"; failures=$((failures + 1)); }
 
@@ -204,6 +220,11 @@ check "caches: finds a package cache" "$out" "$home/.cache/uv"
 check "caches: finds an app updater" "$out" "com.example.app.ShipIt"
 refute "caches: leaves caches it doesn't know" "$out" ".cache/models"
 HOME="$home" "$gc" caches --apply >/dev/null
+mkdir -p "$home/Library/Caches/Yarn/stuck" && touch "$home/Library/Caches/Yarn/stuck/f" && chmod 500 "$home/Library/Caches/Yarn/stuck"
+out=$(HOME="$home" "$gc" caches --apply 2>/dev/null)
+[ $? -eq 1 ] && echo "ok   --apply fails when something won't go" || { echo "FAIL --apply exit status"; failures=$((failures + 1)); }
+check "--apply: names what it couldn't delete" "$out" "failed"
+chmod 700 "$home/Library/Caches/Yarn/stuck"; HOME="$home" "$gc" caches --apply >/dev/null
 [ ! -e "$home/Library/Caches/Yarn" ] && [ -d "$home/.cache/models" ] && [ -d "$home/Library/Caches/com.example.app" ] && echo "ok   caches --apply" || { echo "FAIL caches --apply"; failures=$((failures + 1)); }
 out=$(HOME="$home" "$gc" big --min 0)
 check "big: lists what no command knows" "$out" "$home/.cache/models"
