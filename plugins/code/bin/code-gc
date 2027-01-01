@@ -12,7 +12,7 @@ usage: code-gc <command> [options] [ROOT...]     (ROOT defaults to .)
   rust      [--days N] [--apply]
                              Rust target/ dirs (a Cargo.toml beside them), plus any
                              installed binary symlinked into one ("relink" lines).
-                             --days: only those with no file changed in N days;
+                             with no file changed in N days (default 7; 0 for all).
                              --apply first swaps each such link for a copy
   deps      [--days N] [--apply]
                              node_modules / venv / .venv in projects with no
@@ -120,13 +120,13 @@ report() {
   return $failed
 }
 
-# Every target/, or with --days only those nothing was built in for N days.
+# Every target/ that nothing was built in for N days.
 list_rust() {
   find "${roots[@]}" \( -name node_modules -o -name .git \) -prune -o \
     -type d -name target -prune -print 2>/dev/null |
     while IFS= read -r t; do
       [ -f "$(dirname "$t")/Cargo.toml" ] || continue
-      [ -n "$days" ] && [ -n "$(find "$t" -type f -mtime "-$days" -print -quit 2>/dev/null)" ] && continue
+      [ -n "$(find "$t" -type f -mtime "-$days" -print -quit 2>/dev/null)" ] && continue
       echo "$t"
     done
 }
@@ -279,6 +279,7 @@ cmd_big() {
 
 cmd_rust() {
   local targets links=
+  days=${days:-7}
   targets=$(list_rust)
   [ -n "$targets" ] && links=$(echo "$targets" | linked_into)
   if [ $apply -eq 1 ]; then
@@ -375,15 +376,21 @@ $(echo "$finished" | awk -F'\t' '{ printf "- PR #%s, branch %s: %s\n", $1, $2, $
 }
 
 scratch_reason() {
-  local session=${1#"$scratch_base"/} kind=database
-  session=$(echo "$session" | cut -d/ -f1-2)
+  local session kind=database age
+  session=$(echo "${1#"$scratch_base"/}" | cut -d/ -f1-2)
   [ -d "$1" ] && kind="build cache"
-  echo "$kind, session $(idle "$scratch_base/$session")"
+  # A session can hold many items and take a while to scan, so its age is kept.
+  age=$(awk -F'\t' -v s="$session" '$1 == s { print $2; exit }' "$ages")
+  if [ -z "$age" ]; then
+    age=$(idle "$scratch_base/$session")
+    printf '%s\t%s\n' "$session" "$age" >>"$ages"
+  fi
+  echo "$kind, session $age"
 }
 
 cmd_scratch() {
   days=${days:-1}
-  tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
+  tmp=$(mktemp) ages=$(mktemp); trap 'rm -f "$tmp" "$ages"' EXIT
   list_scratch | report scratch_reason
 }
 
@@ -421,7 +428,7 @@ cmd_survey() {
   out=$(mktemp -d)
   days=${days:-30}
   row() { "$2" | kilobytes | awk -v n="$1" '{ k += $1 } END { printf "%d\t%s\n", k, n }' >"$out/$2"; }
-  (days=; row 'rust targets' list_rust) &
+  (days=0; row 'rust targets (any age)' list_rust) &
   row "stale deps (${days}d)" list_deps &
   row 'linked worktrees' list_worktrees &
   row 'old editor extensions' list_editors &

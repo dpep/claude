@@ -53,7 +53,7 @@ git -C "$g" worktree add -q "$g/.claude/worktrees/sq" squashed
 mkdir -p "$tmp/bin" && ln -s "$root/crate/target/debug/big" "$tmp/bin/big"
 export CODE_GC_BIN_DIRS="$tmp/bin"
 
-out=$("$gc" rust "$root")
+out=$("$gc" rust --days 0 "$root")
 check "rust: finds cargo target" "$out" "$root/crate/target"
 check "rust: flags binaries linked into it" "$out" "$(printf 'relink\t%s' "$tmp/bin/big")"
 refute "rust: ignores non-cargo target" "$out" "$root/site/target"
@@ -121,7 +121,7 @@ out=$("$gc" branches "$root")
 check "branches: lists merged" "$out" "  merged"
 refute "branches: skips unmerged" "$out" "  wip"
 
-out=$("$gc" rust --dry-run --apply "$root")
+out=$("$gc" rust --days 0 --dry-run --apply "$root")
 [ -d "$root/crate/target" ] && echo "ok   --dry-run beats --apply" || { echo "FAIL --dry-run deleted"; failures=$((failures + 1)); }
 
 # A bad --days would make every age check fail, and so everything look idle.
@@ -132,7 +132,10 @@ check "a bad --days says so" "$out" "--days needs a whole number"
 # --days keeps a target/ anything was built in recently.
 mkdir -p "$root/idle-crate/target/debug" && touch "$root/idle-crate/Cargo.toml" "$root/idle-crate/target/debug/old"
 age "$root/idle-crate/target"
-check "rust: says a live crate is fresh" "$("$gc" rust "$root")" "$(printf 'idle 0d\t%s' "$root/crate/target")"
+check "rust: says a live crate is fresh" "$("$gc" rust --days 0 "$root")" "$(printf 'idle 0d\t%s' "$root/crate/target")"
+out=$("$gc" rust "$root")
+check "rust: lists an idle crate by default" "$out" "$root/idle-crate/target"
+refute "rust: leaves out a live one by default" "$out" "$root/crate/target"
 out=$("$gc" rust --days 7 --apply "$root")
 [ ! -d "$root/idle-crate/target" ] && [ -d "$root/crate/target" ] && echo "ok   rust --days: only the idle one goes" || { echo "FAIL rust --days"; failures=$((failures + 1)); }
 check "rust --days --apply: names what it deleted" "$(printf '%s' "$out" | grep '^deleted')" "$root/idle-crate/target"
@@ -141,10 +144,10 @@ refute "rust --days --apply: doesn't name what it kept" "$out" "$root/crate/targ
 check "rust --days --apply: totals what it freed" "$out" "freed"
 refute "rust --days: leaves a live crate's installed link" "$out" "copied"
 
-"$gc" rust "$root" >/dev/null
+"$gc" rust --days 0 "$root" >/dev/null
 [ -d "$root/crate/target" ] && echo "ok   dry run deletes nothing" || { echo "FAIL dry run deleted"; failures=$((failures + 1)); }
 
-out=$("$gc" rust --apply "$root")
+out=$("$gc" rust --days 0 --apply "$root")
 [ ! -d "$root/crate/target" ] && [ -d "$root/site/target" ] && echo "ok   rust --apply" || { echo "FAIL rust --apply"; failures=$((failures + 1)); }
 [ ! -L "$tmp/bin/big" ] && [ "$(cat "$tmp/bin/big" 2>/dev/null)" = binary ] && echo "ok   rust --apply: linked binary survives as a copy" || { echo "FAIL linked binary broken"; failures=$((failures + 1)); }
 check "rust --apply: says it copied" "$out" "$(printf 'copied\t%s' "$tmp/bin/big")"
@@ -231,7 +234,7 @@ check "big: lists what no command knows" "$out" "$home/.cache/models"
 check "big: --min hides small dirs" "x$(HOME="$home" "$gc" big)x" "xx"
 
 out=$(HOME="$home" "$gc" survey "$root")
-for row in 'rust targets' 'stale deps (30d)' 'linked worktrees' 'old editor extensions' 'download caches' 'claude scratch (idle 1d)'; do
+for row in 'rust targets (any age)' 'stale deps (30d)' 'linked worktrees' 'old editor extensions' 'download caches' 'claude scratch (idle 1d)'; do
   check "survey: $row" "$out" "$row"
 done
 

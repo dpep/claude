@@ -16,8 +16,8 @@ the default, and beats `--apply`.
 ```
 code-gc survey    [--days N] [ROOT...]      one total per category, biggest first
 code-gc rust      [--days N] [--apply] [ROOT...]
-                                            Rust target/ dirs (Cargo.toml beside them);
-                                            --days: only those not built in for N days
+                                            Rust target/ dirs (Cargo.toml beside them) not
+                                            built in for N days (default 7; 0 for all)
 code-gc deps      [--days N] [--apply] [ROOT...]
                                             node_modules / venv / .venv in projects
                                             with no source edit in N days (default 30)
@@ -53,7 +53,8 @@ nearly 1 GB each; only the newest is needed.
 
 In a Rust project you're still working in, `cargo clean --workspace` drops its own
 output, old versions included, and keeps the compiled dependencies. `code-gc rust`
-removes the whole `target/`, so it suits idle projects.
+removes the whole `target/`, so it lists only projects idle 7 days;
+`--days 0` lists them all.
 
 Classify what they list with the rules below, show what would go, and remove it
 after one yes. Name each stash and each branch that exists only here, and ask.
