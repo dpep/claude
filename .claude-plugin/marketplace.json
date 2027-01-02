@@ -44,6 +44,11 @@
       "name": "tools",
       "source": "./plugins/tools",
       "description": "Looks after the command-line tools the other plugins need: says when one is missing or not on PATH and, if you turn it on, installs and upgrades them with Homebrew in the background."
+    },
+    {
+      "name": "rustycop",
+      "source": { "source": "git-subdir", "url": "https://github.com/dpep/rustycop.git", "path": "claude" },
+      "description": "Lints the Ruby that Claude writes, via RustyCop (github.com/dpep/rustycop), a fast RuboCop in Rust. Claude hears of new offenses right after an edit, and gets a full check when it is done. Skill plus two hooks; needs the rustycop binary."
     }
   ]
 }

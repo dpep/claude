@@ -101,6 +101,19 @@ brew install dpep/tools/trekr   # or: cargo install trekr
 
 See [its README](plugins/trekr/README.md).
 
+### `rustycop`
+
+Lints the Ruby that Claude writes: new offenses right after an edit, and a full
+check when it is done. A skill and two hooks, both backed by
+[RustyCop](https://github.com/dpep/rustycop), a fast RuboCop in Rust. The plugin
+lives in that repo:
+
+```sh
+gem install rustycop   # or: cargo install rustycop
+```
+
+See [its guide](https://github.com/dpep/rustycop/blob/main/docs/claude-code.md).
+
 ### `datasets`
 
 Curated reference data Claude can find: markdown, CSV, TSV, JSON or YAML under
